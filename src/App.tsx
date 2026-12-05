@@ -1,0 +1,670 @@
+import { useEffect, useState } from "react";
+import { Icon, type IconName } from "./components/Icons";
+import { BUSINESS, COACHES, FACEBOOK_URL, MESSENGER_URL } from "./config";
+import { BOOKING_PROGRAMS, type BookingState, EMPTY_BOOKING, peso } from "./data";
+import Admin from "./pages/Admin";
+import Booking from "./pages/Booking";
+import Contact from "./pages/Contact";
+import Dashboard from "./pages/Dashboard";
+import DeficitTest, { type CalcPrefill } from "./pages/DeficitTest";
+import Directory from "./pages/Directory";
+import Measure from "./pages/Measure";
+import Payment from "./pages/Payment";
+import Success from "./pages/Success";
+import { parseHashParams, type Route, useRoute } from "./router";
+import type { CoachId, ProgramId } from "./data";
+
+const FAQS: [string, string][] = [
+  [
+    "What equipment do I need for the 8-week digital jump program?",
+    "Every phase offers bodyweight court progressions, home dumbbell options, and barbell or trap-bar gym tracks. You switch tracks inside the Athlete Portal based on your training setup.",
+  ],
+  [
+    "Can I train if I have jumper's knee, patellar tendon pain, or shin splints?",
+    "Yes. When your morning pain score reaches 3/10 or higher, your track shifts to Patellar & Quad Tendon Pain-Relief or Achilles & Shin Splint Elasticity with 45-second isometric holds and tempo loading.",
+  ],
+  [
+    "How do in-season adjustments work during varsity or league schedules?",
+    "Coach Flight Albiso, Coach Ralph Carillo, and Coach Chen Mendoza adjust weekly plyometric contact totals and heavy lift volume around your game days so your legs stay fresh.",
+  ],
+  [
+    "How does the 30-day vertical and 7-day knee pain guarantee work?",
+    "Log your scheduled workouts and check-in jump measurements through Week 4. If morning tendon pain stays flat past 7 days or your logged vertical stalls after 30 days, coaches extend your Athlete Portal access and schedule a 1-on-1 mechanics audit at no charge.",
+  ],
+  [
+    "Which payment methods carry zero extra fee?",
+    "QR Ph, GCash, Maya, and BPI/UnionBank/GoTyme InstaPay bank transfers carry ₱0 surcharge from FA Zone. Submit your transfer reference number at checkout so coaches confirm your booking.",
+  ],
+  [
+    "Do you offer private 1-on-1 coaching without group classes?",
+    "Yes. Every in-person FA Zone program runs 1-on-1 or max 2 athletes (Assessments, First-Dunk Clinic, Private Flight Coaching, and Hybrid Flight Pass) at our Thunderbird, North Caloocan court.",
+  ],
+];
+
+const SYSTEM_COMPONENTS: [string, string][] = [
+  [
+    "Custom weekly programming",
+    "Coach Flight Albiso, Coach Ralph Carillo, and Coach Chen Mendoza set your weekly lifts and plyometrics from your takeoff style, strength base, and tendon history.",
+  ],
+  [
+    "Tendon pain progressions",
+    "Targeted isometric holds and slow-tempo loading calm jumper's knee and Achilles stiffness before heavy plyometrics return.",
+  ],
+  [
+    "Frame-by-frame video review",
+    "Send your approach jump and lift clips for breakdowns on penultimate stride, plant angle, and arm swing timing.",
+  ],
+  [
+    "Thunderbird court & remote portal",
+    "Train face-to-face on our North Caloocan court with Vertec measurements or follow your 8-week schedule from your phone.",
+  ],
+];
+
+function scrollToId(id: string) {
+  document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+}
+
+type NavItem = { label: string; route: Route; section?: string; icon: IconName };
+
+// 6 concise top links fit cleanly inside 1024px desktop viewports with zero clipping.
+// Admin stays unlisted publicly behind direct URL `#/admin` + server login.
+const NAV: NavItem[] = [
+  { label: "Programs", route: "home", section: "jump-training", icon: "jump" },
+  { label: "Coaches", route: "home", section: "coaches", icon: "user" },
+  { label: "Deficit Test", route: "deficit", icon: "chart" },
+  { label: "Jump Analyzer", route: "measure", icon: "jump" },
+  { label: "Location", route: "directory", icon: "pin" },
+  { label: "Portal", route: "dashboard", icon: "shield" },
+];
+
+function Logo({ compact = false }: { compact?: boolean }) {
+  return (
+    <div className={compact ? "brand-lockup brand-lockup--compact" : "brand-lockup"}>
+      <img src="/assets/fa-zone-logo.jpg" alt="FA Zone" />
+      <div>
+        <p className="brand-name">FA ZONE</p>
+        <p className="brand-tagline">JUMP TRAINING WITH FACILITY</p>
+      </div>
+    </div>
+  );
+}
+
+function Home({
+  book,
+  go,
+}: {
+  book: (program?: ProgramId, coachId?: CoachId, calcPrefill?: CalcPrefill) => void;
+  go: (r: Route) => void;
+}) {
+  return (
+    <main className="thp-main">
+      {/* Section 1: Hero */}
+      <section id="home" className="thp-hero">
+        <div className="thp-hero-inner">
+          <h1 className="thp-hero-title">Jump higher in 30 days, pain free.</h1>
+          <p className="thp-hero-copy">
+            Structured jump programming, technique video reviews with Coach Flight Albiso, Coach Ralph Carillo, and Coach Chen Mendoza, and tendon pain protocols. Train in person at Thunderbird, North Caloocan or follow our 8-week system on your phone.
+          </p>
+          <div className="thp-hero-actions">
+            <button
+              type="button"
+              onClick={() => book()}
+              className="fa-btn fa-btn--primary fa-btn--large cta-button"
+            >
+              Book Your Session
+            </button>
+            <button
+              type="button"
+              onClick={() => go("deficit")}
+              className="fa-btn fa-btn--ghost fa-btn--large secondary-button"
+            >
+              Take the Deficit Test
+            </button>
+          </div>
+          <p className="thp-hero-note">
+            Includes free portal extension and a 1-on-1 mechanics audit if logged jumps stall after 30 days.
+          </p>
+        </div>
+
+        <figure className="thp-hero-frame">
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 17rem), 1fr))",
+              gap: "1px",
+              background: "var(--fa-border)",
+            }}
+          >
+            <img
+              src="/assets/photos/fa-zone-facility.jpg"
+              alt="FA Zone basketball and multi-sport jump court facility in Thunderbird, North Caloocan"
+              style={{ width: "100%", height: "23rem", objectFit: "cover", display: "block" }}
+            />
+            <img
+              src="/assets/photos/fa-zone-pickleball.jpg"
+              alt="FA Zone multi-sport court surface, paddle, and net in Thunderbird, North Caloocan"
+              style={{ width: "100%", height: "23rem", objectFit: "cover", display: "block" }}
+            />
+          </div>
+          <figcaption className="thp-hero-caption">
+            FA Zone Court Facility · Thunderbird, North Caloocan · Open Mon-Sat, 8:00 AM - 8:00 PM
+          </figcaption>
+        </figure>
+      </section>
+
+      {/* Section 2: System */}
+      <section id="system" className="section thp-section">
+        <div className="section-heading">
+          <h2 className="section-title">The system we use</h2>
+          <p className="section-copy">
+            Four components built for basketball hoopers and volleyball spikers chasing higher reach.
+          </p>
+        </div>
+        <div className="feature-grid">
+          {SYSTEM_COMPONENTS.map(([title, text]) => (
+            <div className="feature-card" key={title}>
+              <h3 className="card-title">{title}</h3>
+              <p>{text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Section 3: Coaches */}
+      <section id="coaches" className="section thp-section">
+        <div className="section-heading">
+          <h2 className="section-title">Our coaches</h2>
+        </div>
+        <div className="coach-grid">
+          {COACHES.map((coach) => {
+            const shortName = coach.name.replace("Coach ", "");
+            const defaultProg: ProgramId =
+              coach.id === "ralph" ? "training" : coach.id === "chen" ? "private" : "assessment";
+            return (
+              <article className="coach-card" key={coach.id}>
+                <div className="coach-media">
+                  <img src={coach.avatar} alt={coach.name} />
+                </div>
+                <div className="coach-body">
+                  <h3 className="card-title">{coach.name}</h3>
+                  <p className="coach-role">{coach.role}</p>
+                  <p className="coach-bio">{coach.bio}</p>
+                  <button
+                    type="button"
+                    className="fa-btn fa-btn--ghost fa-btn--block"
+                    onClick={() => book(defaultProg, coach.id)}
+                  >
+                    Book with {shortName}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Section 4: Programs & Pricing (No group session; player spotlight omitted for program focus) */}
+      <section id="jump-training" className="section thp-section">
+        <div className="section-heading">
+          <h2 className="section-title">Programs and court sessions</h2>
+          <p className="section-copy">
+            Book a 1-on-1 North Caloocan court session or unlock the 8-week digital program. QR Ph, GCash, Maya, and Philippine bank transfers carry zero surcharge.
+          </p>
+        </div>
+        <div className="program-grid">
+          {BOOKING_PROGRAMS.map((program) => (
+            <article className="program-card thp-program-card" key={program.id}>
+              <div className="thp-program-top">
+                <span className="thp-program-meta">{program.duration}</span>
+                <strong className="thp-program-price">{peso(program.price)}</strong>
+              </div>
+              <h3 className="card-title">{program.name}</h3>
+              <p className="thp-program-blurb">{program.blurb}</p>
+              <ul className="thp-program-list">
+                {program.deliverables.slice(0, 3).map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                onClick={() => book(program.id, program.defaultCoachId)}
+                className="fa-btn fa-btn--primary fa-btn--block"
+              >
+                Select program
+              </button>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      {/* Section 5: Deficit Test Callout */}
+      <section id="deficit-test" className="section thp-section">
+        <div className="thp-deficit-callout">
+          <div className="thp-deficit-callout__left">
+            <p className="eyebrow">Free 5-minute diagnostic</p>
+            <h2 className="section-title">Find your vertical jump deficit</h2>
+            <p className="section-copy">
+              Identify your main bottleneck in centimeters and inches: lower-body strength, tendon elasticity, approach mechanics, or tendon pain.
+            </p>
+            <div className="thp-deficit-callout__action">
+              <button type="button" className="fa-btn fa-btn--primary" onClick={() => go("deficit")}>
+                Take the deficit test
+              </button>
+            </div>
+          </div>
+
+          <div className="thp-deficit-callout__right">
+            <p className="thp-deficit-list-title">What your report shows:</p>
+            <ul className="thp-deficit-checklist">
+              <li>Your primary vertical limiter</li>
+              <li>Approach vs. standing jump gain</li>
+              <li>Squat &amp; power clean force ratios</li>
+              <li>Recommended FA Zone program &amp; coach</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 6: FAQ */}
+      <section id="faq" className="section thp-section thp-faq-section">
+        <div className="section-heading">
+          <h2 className="section-title">Still have questions?</h2>
+        </div>
+        <div className="faq-list thp-faq-list">
+          {FAQS.map(([question, answer]) => (
+            <details key={question}>
+              <summary>
+                <span>{question}</span>
+                <i aria-hidden="true">+</i>
+              </summary>
+              <p>{answer}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+export default function App() {
+  const [route, go] = useRoute();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [legalOpen, setLegalOpen] = useState(false);
+  const [booking, setBooking] = useState<BookingState>(EMPTY_BOOKING);
+  const [step, setStep] = useState(0);
+  const [pendingSection, setPendingSection] = useState<string | null>(null);
+
+  const update = (patch: Partial<BookingState>) => setBooking((b) => ({ ...b, ...patch }));
+
+  // Capture omnichannel deep-link params (?src=messenger|ig|tiktok|walkin&program=...&coach=...)
+  useEffect(() => {
+    const applyDeepLink = () => {
+      const params = parseHashParams();
+      if (!params.src && !params.program && !params.coach) return;
+      setBooking((prev) => {
+        const nextSource = params.src
+          ? params.src.toLowerCase() === "ig" || params.src.toLowerCase() === "instagram"
+            ? "instagram"
+            : params.src.toLowerCase() === "tt" || params.src.toLowerCase() === "tiktok"
+              ? "tiktok"
+              : params.src.toLowerCase() === "messenger" || params.src.toLowerCase() === "msg"
+                ? "messenger"
+                : params.src.toLowerCase() === "fb" || params.src.toLowerCase() === "facebook"
+                  ? "facebook"
+                  : params.src.toLowerCase() === "walkin" || params.src.toLowerCase() === "qr"
+                    ? "walkin"
+                    : "web"
+          : prev.athlete.sourceChannel;
+
+        const validCoach =
+          params.coach === "flight" || params.coach === "ralph" || params.coach === "chen"
+            ? (params.coach as CoachId)
+            : prev.athlete.coachId;
+
+        const matchedProg = BOOKING_PROGRAMS.find((p) => p.id === params.program);
+        return {
+          ...prev,
+          programId: matchedProg ? matchedProg.id : prev.programId,
+          athlete: {
+            ...prev.athlete,
+            sourceChannel: nextSource,
+            coachId: validCoach,
+          },
+        };
+      });
+    };
+    applyDeepLink();
+    window.addEventListener("hashchange", applyDeepLink);
+    return () => window.removeEventListener("hashchange", applyDeepLink);
+  }, []);
+
+  // Reset finished booking state cleanly when re-entering `#/book` without parameters
+  useEffect(() => {
+    if (route === "book" && booking.bookingNumber) {
+      setBooking(EMPTY_BOOKING);
+      setStep(0);
+    }
+  }, [route, booking.bookingNumber]);
+
+  const book = (programId?: ProgramId, coachId?: CoachId, calcPrefill?: CalcPrefill) => {
+    setMenuOpen(false);
+    const matched = programId ? BOOKING_PROGRAMS.find((p) => p.id === programId) : undefined;
+    const resetAll = Boolean(booking.bookingNumber);
+    const baseState = resetAll ? EMPTY_BOOKING : booking;
+
+    const nextAthlete = {
+      ...baseState.athlete,
+      ...(coachId ? { coachId } : {}),
+      ...(calcPrefill
+        ? {
+            height: calcPrefill.height || baseState.athlete.height,
+            weight: calcPrefill.weight || baseState.athlete.weight,
+            age: calcPrefill.age || baseState.athlete.age,
+            standingReach: calcPrefill.standingReach || baseState.athlete.standingReach,
+            currentVertical: calcPrefill.currentVertical || baseState.athlete.currentVertical,
+          }
+        : {}),
+    };
+
+    if (matched?.mode === "DIGITAL_PROGRAM") {
+      setBooking({
+        ...baseState,
+        bookingNumber: null,
+        programId: matched.id,
+        date: new Date().toISOString().slice(0, 10),
+        time: "Instant Portal Unlock",
+        method: baseState.method === "cash" ? "qrph" : baseState.method,
+        athlete: nextAthlete,
+      });
+      setStep(3);
+    } else {
+      setBooking({
+        ...baseState,
+        bookingNumber: null,
+        programId: programId ?? (resetAll ? null : baseState.programId),
+        time:
+          programId && baseState.time === "Instant Portal Unlock"
+            ? null
+            : baseState.time,
+        athlete: nextAthlete,
+      });
+      setStep(programId ? 1 : 0);
+    }
+    go("book");
+  };
+
+  const goSection = (id: string) => {
+    setMenuOpen(false);
+    if (route === "home") scrollToId(id);
+    else {
+      setPendingSection(id);
+      go("home");
+    }
+  };
+
+  const openNav = (item: NavItem) => {
+    setMenuOpen(false);
+    if (item.section) goSection(item.section);
+    else go(item.route);
+  };
+
+  useEffect(() => {
+    if (route === "home" && pendingSection) {
+      const id = pendingSection;
+      setPendingSection(null);
+      requestAnimationFrame(() => requestAnimationFrame(() => scrollToId(id)));
+    }
+  }, [route, pendingSection]);
+
+  useEffect(() => {
+    document.body.style.overflow = menuOpen || legalOpen ? "hidden" : "";
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [menuOpen, legalOpen]);
+
+  const inFlow = route === "book" || route === "payment" || route === "success";
+  const pageTitle: Record<Route, string> = {
+    home: "FA Zone",
+    book: "Book Session",
+    payment: "Checkout Verification",
+    success: "Booking Pass",
+    dashboard: "Athlete Portal",
+    directory: "North Caloocan Court",
+    contact: "Contact Coaches",
+    admin: "Coach Admin",
+    measure: "Jump & RSI Analyzer",
+    deficit: "Deficit Diagnosis",
+  };
+
+  const appBack = () => {
+    if (route === "payment") go("book");
+    else if (route === "book" && step > 0) setStep(step - 1);
+    else go("home");
+  };
+
+  const mobileTabs = [
+    { label: "Home", icon: "home" as const, active: route === "home", onClick: () => go("home") },
+    { label: "Deficit", icon: "chart" as const, active: route === "deficit", onClick: () => go("deficit") },
+    { label: "Book", icon: "book" as const, active: route === "book", onClick: () => book() },
+    { label: "Portal", icon: "shield" as const, active: route === "dashboard", onClick: () => go("dashboard") },
+    { label: "Menu", icon: "menu" as const, active: menuOpen, onClick: () => setMenuOpen(true) },
+  ];
+
+  return (
+    <div className={inFlow ? "site-shell site-shell--flow" : "site-shell site-shell--tabs"}>
+      <header className={route === "home" ? "site-header" : "site-header site-header--page"}>
+        {route !== "home" && (
+          <button type="button" className="appbar-back" aria-label="Back" onClick={appBack}>
+            <Icon name="back" size={22} />
+          </button>
+        )}
+        <button type="button" className="brand-button" aria-label="FA Zone home" onClick={() => go("home")}>
+          <Logo compact />
+        </button>
+        {route !== "home" && <span className="appbar-title">{pageTitle[route]}</span>}
+
+        <nav className="nav-desktop" aria-label="Main navigation">
+          {NAV.map((item) => {
+            const isActive = !item.section && route === item.route;
+            return (
+              <button
+                type="button"
+                key={item.label}
+                onClick={() => openNav(item)}
+                className={`fa-btn fa-btn--small nav-button${isActive ? " is-active" : ""}`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="header-actions">
+          <button type="button" onClick={() => book()} className="fa-btn fa-btn--primary fa-btn--small cta-button header-cta">
+            Book Session
+          </button>
+          <button
+            type="button"
+            className="app-menu-btn"
+            aria-label="Open menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(true)}
+          >
+            <Icon name="menu" size={24} />
+          </button>
+        </div>
+      </header>
+
+      {menuOpen && (
+        <div className="menu-sheet" role="dialog" aria-modal="true" aria-label="Mobile menu">
+          <div className="menu-top">
+            <Logo compact />
+            <button
+              type="button"
+              className="app-menu-btn app-menu-btn--show"
+              aria-label="Close menu"
+              onClick={() => setMenuOpen(false)}
+            >
+              <Icon name="close" size={24} />
+            </button>
+          </div>
+          <nav className="menu-list" aria-label="Full navigation">
+            <button
+              type="button"
+              className="menu-link"
+              onClick={() => {
+                setMenuOpen(false);
+                go("home");
+              }}
+            >
+              <Icon name="home" size={22} />
+              <span>Home</span>
+              <Icon name="chevron" size={18} />
+            </button>
+            {NAV.map((item) => (
+              <button type="button" key={item.label} className="menu-link" onClick={() => openNav(item)}>
+                <Icon name={item.icon} size={22} />
+                <span>{item.label}</span>
+                <Icon name="chevron" size={18} />
+              </button>
+            ))}
+            <button
+              type="button"
+              className="menu-link"
+              onClick={() => {
+                setMenuOpen(false);
+                go("contact");
+              }}
+            >
+              <Icon name="messenger" size={22} />
+              <span>Contact Coaches</span>
+              <Icon name="chevron" size={18} />
+            </button>
+          </nav>
+          <div className="menu-foot">
+            <button type="button" className="fa-btn fa-btn--primary fa-btn--block fa-btn--large" onClick={() => book()}>
+              Book Session
+            </button>
+          </div>
+        </div>
+      )}
+
+      {legalOpen && (
+        <div className="menu-sheet" role="dialog" aria-modal="true" aria-label="Privacy and Terms">
+          <div className="menu-top">
+            <strong>FA Zone · Privacy &amp; Training Policy</strong>
+            <button
+              type="button"
+              className="app-menu-btn app-menu-btn--show"
+              aria-label="Close privacy notice"
+              onClick={() => setLegalOpen(false)}
+            >
+              <Icon name="close" size={24} />
+            </button>
+          </div>
+          <div style={{ maxWidth: "42rem", margin: "2rem auto", display: "grid", gap: "1rem", color: "var(--fa-text-secondary)", lineHeight: 1.6 }}>
+            <h2 style={{ color: "var(--fa-white)", margin: 0 }}>Philippine Data Privacy (RA 10173) &amp; Policy</h2>
+            <p>
+              FA Zone collects athlete names, contact details, ages, physical measurements, and training notes solely to deliver coaching, manage North Caloocan court scheduling, and verify transfers. We never sell client details or show private bookings publicly.
+            </p>
+            <p>
+              <strong>Minor Athletes (Under 18):</strong> Booking a session requires parent or legal guardian consent in the athlete intake form.
+            </p>
+            <p>
+              <strong>30-Day Guarantee &amp; Rescheduling:</strong> Complete your scheduled sessions and weekly jump logs. If tendon pain does not drop in 7 days or logged vertical height stalls by Week 4, FA Zone extends Athlete Portal access and adds a 1-on-1 mechanics audit at no fee. In-person court slots reschedule cleanly with 4 hours notice on Messenger.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {route === "home" && <Home book={book} go={go} />}
+      {route === "book" && <Booking booking={booking} update={update} step={step} setStep={setStep} go={go} />}
+      {route === "payment" && <Payment booking={booking} update={update} setStep={setStep} go={go} />}
+      {route === "success" && <Success booking={booking} go={go} />}
+      {route === "dashboard" && <Dashboard booking={booking} go={go} />}
+      {route === "directory" && <Directory go={go} />}
+      {route === "contact" && <Contact go={go} />}
+      {route === "admin" && <Admin go={go} book={book} />}
+      {route === "measure" && <Measure go={go} book={book} />}
+      {route === "deficit" && <DeficitTest go={go} book={book} />}
+
+      <footer className="site-footer">
+        <div className="footer-brand">
+          <Logo />
+          <p>
+            Thunderbird, North Caloocan jump training facility and 8-week vertical jump curriculum coached by Coach Flight Albiso, Coach Ralph Carillo, and Coach Chen Mendoza.
+          </p>
+          <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => book()}>
+            Book Session
+          </button>
+        </div>
+        <div>
+          <p className="footer-title">Navigation</p>
+          {NAV.map((item) => (
+            <button type="button" key={item.label} onClick={() => openNav(item)}>
+              {item.label}
+            </button>
+          ))}
+          <button type="button" onClick={() => go("contact")}>
+            Contact Coaches
+          </button>
+        </div>
+        <div>
+          <p className="footer-title">North Caloocan court</p>
+          <address className="footer-address">
+            {BUSINESS.addressLines.map((l) => (
+              <span key={l}>{l}</span>
+            ))}
+          </address>
+          <span>{BUSINESS.hours[0].days}</span>
+          <span>{BUSINESS.hours[0].time}</span>
+          <a href={BUSINESS.mapsLink} target="_blank" rel="noopener noreferrer">
+            Open in Google Maps
+          </a>
+        </div>
+        <div>
+          <p className="footer-title">Official channels</p>
+          {BUSINESS.phone && BUSINESS.phoneHref && <a href={BUSINESS.phoneHref}>{BUSINESS.phone}</a>}
+          {BUSINESS.email && <a href={`mailto:${BUSINESS.email}`}>{BUSINESS.email}</a>}
+          <a href={FACEBOOK_URL} target="_blank" rel="noopener noreferrer">
+            FA Zone Facebook Page
+          </a>
+          <a href={MESSENGER_URL} target="_blank" rel="noopener noreferrer">
+            Messenger Direct Link
+          </a>
+          <div className="socials">
+            <a className="social-icon" href={FACEBOOK_URL} target="_blank" rel="noopener noreferrer" aria-label="Facebook">
+              <Icon name="facebook" size={20} />
+            </a>
+            <a className="social-icon" href={MESSENGER_URL} target="_blank" rel="noopener noreferrer" aria-label="Messenger">
+              <Icon name="messenger" size={20} />
+            </a>
+          </div>
+        </div>
+        <div className="footer-bottom">
+          <span>© {new Date().getFullYear()} FA Zone · Thunderbird, North Caloocan</span>
+          <button type="button" onClick={() => setLegalOpen(true)}>
+            Privacy (RA 10173) &amp; Policy
+          </button>
+        </div>
+      </footer>
+
+      {!inFlow && (
+        <nav className="tabbar" aria-label="Quick navigation">
+          {mobileTabs.map((t) => (
+            <button
+              type="button"
+              key={t.label}
+              className={`tab${t.active ? " is-active" : ""}${t.label === "Book" ? " tab--book" : ""}`}
+              onClick={t.onClick}
+            >
+              <Icon name={t.icon} size={22} />
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
+    </div>
+  );
+}

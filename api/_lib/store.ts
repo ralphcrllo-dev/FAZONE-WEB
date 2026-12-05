@@ -1,0 +1,883 @@
+import { randomBytes } from "node:crypto";
+import {
+  computeCatalogFees,
+  DIGITAL_SLOT_LABEL,
+  findCatalogProgram,
+  TIME_SLOTS,
+  type CoachId,
+  type PainTrackId,
+  type PayMethodId,
+  type ProgramId,
+  type SourceChannelId,
+} from "../../shared/catalog.js";
+import { normalizePhoneLast4, type ValidatedBookingInput, type ValidatedInquiryInput } from "./security.js";
+
+export type BookingRecordStatus =
+  | "PENDING_VERIFICATION"
+  | "PAID_CONFIRMED"
+  | "CASH_HOLD"
+  | "CHECKED_IN"
+  | "CANCELLED";
+
+export interface BookingRecord {
+  id: string;
+  bookingNumber: string;
+  paymentReference: string;
+  programId: ProgramId;
+  programName: string;
+  date: string;
+  time: string;
+  athleteName: string;
+  age: number;
+  guardianConsent: boolean;
+  sport: string;
+  phone: string;
+  email: string;
+  heightCm: number;
+  weightKg: number;
+  standingReachCm: number;
+  baselineVerticalIn: number;
+  currentVerticalIn: number;
+  rimStatus: string;
+  takeoffStyle: string;
+  injuryNotes: string;
+  sourceChannel: SourceChannelId;
+  socialHandle: string;
+  coachId: CoachId;
+  paymentMethod: PayMethodId;
+  baseAmountPhp: number;
+  feeAmountPhp: number;
+  totalAmountPhp: number;
+  status: BookingRecordStatus;
+  completedDrills: string[];
+  activePainTrackId: PainTrackId;
+  morningPainScore: number;
+  createdAt: string;
+}
+
+export interface JumpLogRecord {
+  id: string;
+  bookingNumber: string;
+  athleteName: string;
+  weekLabel: string;
+  recordedDate: string;
+  standingReachCm: number;
+  verticalInches: number;
+  coachId: CoachId;
+  coachNote: string;
+}
+
+export interface VideoSubmissionRecord {
+  id: string;
+  bookingNumber: string;
+  athleteName: string;
+  clipTitle: string;
+  videoUrlOrNote: string;
+  coachId: CoachId;
+  coachFeedback: string;
+  status: "REVIEWED" | "PENDING_REVIEW";
+  submittedAt: string;
+}
+
+export interface InquiryRecord {
+  id: string;
+  name: string;
+  age: string;
+  phone: string;
+  email: string;
+  sourceChannel: SourceChannelId;
+  socialHandle: string;
+  interest: string;
+  message: string;
+  createdAt: string;
+  resolved: boolean;
+}
+
+// Local-dev memory store (starts empty of sample client PII for strict privacy).
+// When SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY exist, PostgREST REST API backs every call.
+const memBookings: BookingRecord[] = [];
+const memJumpLogs: JumpLogRecord[] = [];
+const memVideos: VideoSubmissionRecord[] = [];
+const memInquiries: InquiryRecord[] = [];
+
+function getSupabaseConfig(): { url: string; key: string } | null {
+  const url = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!url || !key) return null;
+  return { url, key };
+}
+
+export function getStorageMode(): "supabase" | "local_memory" {
+  return getSupabaseConfig() ? "supabase" : "local_memory";
+}
+
+async function sbFetch<T>(pathAndQuery: string, init?: RequestInit): Promise<T> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    throw new Error("Supabase configuration missing.");
+  }
+  const resp = await fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
+    ...init,
+    headers: {
+      apikey: cfg.key,
+      Authorization: `Bearer ${cfg.key}`,
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Supabase REST error (${resp.status}): ${errText}`);
+  }
+  const text = await resp.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+function makeBookingNumber(dateIso: string): string {
+  const datePart = dateIso.replace(/-/g, "").slice(2);
+  const rand = randomBytes(2).toString("hex").toUpperCase();
+  return `FAZ-${datePart}-${rand}`;
+}
+
+function formatManilaDateShort(): string {
+  return new Date().toLocaleDateString("en-PH", {
+    timeZone: "Asia/Manila",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function formatManilaTimestamp(): string {
+  return new Date().toLocaleString("en-PH", {
+    timeZone: "Asia/Manila",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+interface SbBookingRow {
+  id: string;
+  booking_number: string;
+  payment_reference: string;
+  program_id: ProgramId;
+  program_name: string;
+  slot_date: string;
+  slot_time: string;
+  athlete_name: string;
+  age: number;
+  guardian_consent: boolean;
+  sport: string;
+  phone: string;
+  email: string;
+  height_cm: number;
+  weight_kg: number;
+  standing_reach_cm: number;
+  baseline_vertical_in: number;
+  current_vertical_in: number;
+  rim_status: string;
+  takeoff_style: string;
+  injury_notes: string;
+  source_channel: SourceChannelId;
+  social_handle: string;
+  coach_id: CoachId;
+  payment_method: PayMethodId;
+  base_amount_php: number;
+  fee_amount_php: number;
+  total_amount_php: number;
+  status: BookingRecordStatus;
+  completed_drills: string[] | null;
+  active_pain_track: PainTrackId;
+  morning_pain_score: number;
+  created_at: string;
+}
+
+function mapSbBooking(r: SbBookingRow): BookingRecord {
+  return {
+    id: r.id,
+    bookingNumber: r.booking_number,
+    paymentReference: r.payment_reference || "",
+    programId: r.program_id,
+    programName: r.program_name,
+    date: r.slot_date,
+    time: r.slot_time,
+    athleteName: r.athlete_name,
+    age: Number(r.age),
+    guardianConsent: Boolean(r.guardian_consent),
+    sport: r.sport,
+    phone: r.phone,
+    email: r.email,
+    heightCm: Number(r.height_cm),
+    weightKg: Number(r.weight_kg),
+    standingReachCm: Number(r.standing_reach_cm),
+    baselineVerticalIn: Number(r.baseline_vertical_in),
+    currentVerticalIn: Number(r.current_vertical_in),
+    rimStatus: r.rim_status || "",
+    takeoffStyle: r.takeoff_style || "Two-Foot Jumper",
+    injuryNotes: r.injury_notes || "",
+    sourceChannel: r.source_channel,
+    socialHandle: r.social_handle || "",
+    coachId: r.coach_id,
+    paymentMethod: r.payment_method,
+    baseAmountPhp: Number(r.base_amount_php),
+    feeAmountPhp: Number(r.fee_amount_php),
+    totalAmountPhp: Number(r.total_amount_php),
+    status: r.status,
+    completedDrills: Array.isArray(r.completed_drills) ? r.completed_drills : [],
+    activePainTrackId: r.active_pain_track || "healthy",
+    morningPainScore: Number(r.morning_pain_score || 0),
+    createdAt: r.created_at,
+  };
+}
+
+export async function getPublicSlotAvailability(
+  dateIso: string,
+  programId: ProgramId
+): Promise<{ maxCapacity: number; slots: Record<string, { booked: number; remaining: number }> }> {
+  const prog = findCatalogProgram(programId);
+  const maxCapacity = prog?.maxCapacity ?? 2;
+  const counts: Record<string, number> = {};
+  for (const s of TIME_SLOTS) counts[s] = 0;
+
+  if (prog?.mode !== "DIGITAL_PROGRAM") {
+    if (getSupabaseConfig()) {
+      const qs = new URLSearchParams({
+        select: "slot_time",
+        program_id: `eq.${programId}`,
+        slot_date: `eq.${dateIso}`,
+        status: "neq.CANCELLED",
+      });
+      const rows = await sbFetch<{ slot_time: string }[]>(`bookings?${qs.toString()}`);
+      for (const row of rows) {
+        if (row.slot_time in counts) {
+          counts[row.slot_time] = (counts[row.slot_time] ?? 0) + 1;
+        }
+      }
+    } else {
+      for (const b of memBookings) {
+        if (b.programId === programId && b.date === dateIso && b.status !== "CANCELLED" && b.time in counts) {
+          counts[b.time] = (counts[b.time] ?? 0) + 1;
+        }
+      }
+    }
+  }
+
+  const slots: Record<string, { booked: number; remaining: number }> = {};
+  for (const s of TIME_SLOTS) {
+    const booked = counts[s] ?? 0;
+    slots[s] = { booked, remaining: Math.max(0, maxCapacity - booked) };
+  }
+  return { maxCapacity, slots };
+}
+
+export async function createBookingRecord(
+  input: ValidatedBookingInput
+): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
+  const prog = findCatalogProgram(input.programId);
+  if (!prog) {
+    return { ok: false, status: 400, error: "Invalid program selected." };
+  }
+
+  if (prog.mode !== "DIGITAL_PROGRAM") {
+    const avail = await getPublicSlotAvailability(input.date, input.programId);
+    const slotInfo = avail.slots[input.time];
+    if (!slotInfo || slotInfo.remaining <= 0) {
+      return { ok: false, status: 409, error: "Selected time slot is full. Pick another time slot." };
+    }
+  }
+
+  const fees = computeCatalogFees(input.programId, input.method);
+  const bookingNumber = makeBookingNumber(input.date);
+  const status: BookingRecordStatus = input.method === "cash" ? "CASH_HOLD" : "PENDING_VERIFICATION";
+
+  if (getSupabaseConfig()) {
+    const payload = {
+      booking_number: bookingNumber,
+      payment_reference: input.paymentReference,
+      program_id: prog.id,
+      program_name: prog.name,
+      slot_date: input.date,
+      slot_time: prog.mode === "DIGITAL_PROGRAM" ? DIGITAL_SLOT_LABEL : input.time,
+      athlete_name: input.fullName,
+      age: input.age,
+      guardian_consent: input.guardianConsent,
+      sport: input.sport,
+      phone: input.phone,
+      email: input.email,
+      height_cm: input.heightCm,
+      weight_kg: input.weightKg,
+      standing_reach_cm: input.standingReachCm,
+      baseline_vertical_in: input.currentVerticalIn,
+      current_vertical_in: input.currentVerticalIn,
+      rim_status: input.rimStatus,
+      takeoff_style: input.takeoffStyle,
+      injury_notes: input.injuryNotes,
+      source_channel: input.sourceChannel,
+      social_handle: input.socialHandle,
+      coach_id: input.coachId,
+      payment_method: input.method,
+      base_amount_php: fees.training,
+      fee_amount_php: fees.processing,
+      total_amount_php: fees.total,
+      status,
+      completed_drills: [],
+      active_pain_track: "healthy",
+      morning_pain_score: 0,
+    };
+
+    const inserted = await sbFetch<SbBookingRow[]>("bookings", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify(payload),
+    });
+    const row = inserted[0];
+    if (!row) throw new Error("Failed to save booking in Supabase.");
+
+    if (input.currentVerticalIn > 0) {
+      await sbFetch("jump_logs", {
+        method: "POST",
+        body: JSON.stringify({
+          booking_number: bookingNumber,
+          athlete_name: input.fullName,
+          week_label: "W1",
+          recorded_date: formatManilaDateShort(),
+          standing_reach_cm: input.standingReachCm,
+          vertical_inches: input.currentVerticalIn,
+          coach_id: input.coachId,
+          coach_note: `Self-reported baseline logged with booking (${prog.name}).`,
+        }),
+      });
+    }
+
+    return { ok: true, booking: mapSbBooking(row) };
+  }
+
+  const record: BookingRecord = {
+    id: `bk-${Date.now()}-${randomBytes(2).toString("hex")}`,
+    bookingNumber,
+    paymentReference: input.paymentReference,
+    programId: prog.id,
+    programName: prog.name,
+    date: input.date,
+    time: prog.mode === "DIGITAL_PROGRAM" ? DIGITAL_SLOT_LABEL : input.time,
+    athleteName: input.fullName,
+    age: input.age,
+    guardianConsent: input.guardianConsent,
+    sport: input.sport,
+    phone: input.phone,
+    email: input.email,
+    heightCm: input.heightCm,
+    weightKg: input.weightKg,
+    standingReachCm: input.standingReachCm,
+    baselineVerticalIn: input.currentVerticalIn,
+    currentVerticalIn: input.currentVerticalIn,
+    rimStatus: input.rimStatus,
+    takeoffStyle: input.takeoffStyle,
+    injuryNotes: input.injuryNotes,
+    sourceChannel: input.sourceChannel,
+    socialHandle: input.socialHandle,
+    coachId: input.coachId,
+    paymentMethod: input.method,
+    baseAmountPhp: fees.training,
+    feeAmountPhp: fees.processing,
+    totalAmountPhp: fees.total,
+    status,
+    completedDrills: [],
+    activePainTrackId: "healthy",
+    morningPainScore: 0,
+    createdAt: formatManilaTimestamp(),
+  };
+
+  memBookings.unshift(record);
+  if (input.currentVerticalIn > 0) {
+    memJumpLogs.push({
+      id: `jl-${Date.now()}`,
+      bookingNumber,
+      athleteName: input.fullName,
+      weekLabel: "W1",
+      recordedDate: formatManilaDateShort(),
+      standingReachCm: input.standingReachCm,
+      verticalInches: input.currentVerticalIn,
+      coachId: input.coachId,
+      coachNote: `Self-reported baseline logged with booking (${prog.name}).`,
+    });
+  }
+
+  return { ok: true, booking: record };
+}
+
+export async function createInquiryRecord(input: ValidatedInquiryInput): Promise<InquiryRecord> {
+  if (getSupabaseConfig()) {
+    const inserted = await sbFetch<
+      {
+        id: string;
+        name: string;
+        age: string;
+        phone: string;
+        email: string;
+        source_channel: SourceChannelId;
+        social_handle: string;
+        interest: string;
+        message: string;
+        resolved: boolean;
+        created_at: string;
+      }[]
+    >("inquiries", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        name: input.name,
+        age: input.age,
+        phone: input.phone,
+        email: input.email,
+        source_channel: input.sourceChannel,
+        social_handle: input.socialHandle,
+        interest: input.interest,
+        message: input.message,
+      }),
+    });
+    const row = inserted[0];
+    if (!row) throw new Error("Failed to insert inquiry.");
+    return {
+      id: row.id,
+      name: row.name,
+      age: row.age,
+      phone: row.phone,
+      email: row.email,
+      sourceChannel: row.source_channel,
+      socialHandle: row.social_handle,
+      interest: row.interest,
+      message: row.message,
+      resolved: Boolean(row.resolved),
+      createdAt: row.created_at,
+    };
+  }
+
+  const rec: InquiryRecord = {
+    id: `inq-${Date.now()}-${randomBytes(2).toString("hex")}`,
+    ...input,
+    createdAt: formatManilaTimestamp(),
+    resolved: false,
+  };
+  memInquiries.unshift(rec);
+  return rec;
+}
+
+async function findVerifiedBooking(
+  bookingNumber: string,
+  contactVerify: string
+): Promise<BookingRecord | null> {
+  const code = bookingNumber.trim().toUpperCase();
+  const verifier = contactVerify.trim().toLowerCase();
+  if (!/^FAZ-\d{6}-[A-Z0-9]{4}$/.test(code) || verifier.length < 4) {
+    return null;
+  }
+
+  let booking: BookingRecord | null = null;
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({
+      select: "*",
+      booking_number: `eq.${code}`,
+      limit: "1",
+    });
+    const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`);
+    if (rows[0]) booking = mapSbBooking(rows[0]);
+  } else {
+    booking = memBookings.find((b) => b.bookingNumber.toUpperCase() === code) ?? null;
+  }
+
+  if (!booking) return null;
+  const emailMatch = booking.email.toLowerCase() === verifier;
+  const phoneLast4 = normalizePhoneLast4(booking.phone);
+  const phoneMatch = verifier.replace(/\D/g, "").slice(-4) === phoneLast4 && phoneLast4.length === 4;
+  return emailMatch || phoneMatch ? booking : null;
+}
+
+export async function lookupAthletePortalData(bookingNumber: string, contactVerify: string) {
+  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
+  if (!booking) return null;
+
+  if (getSupabaseConfig()) {
+    const logQs = new URLSearchParams({
+      select: "*",
+      booking_number: `eq.${booking.bookingNumber}`,
+      order: "created_at.asc",
+    });
+    const vidQs = new URLSearchParams({
+      select: "*",
+      booking_number: `eq.${booking.bookingNumber}`,
+      order: "created_at.desc",
+    });
+    const [logsRaw, vidsRaw] = await Promise.all([
+      sbFetch<
+        {
+          id: string;
+          booking_number: string;
+          athlete_name: string;
+          week_label: string;
+          recorded_date: string;
+          standing_reach_cm: number;
+          vertical_inches: number;
+          coach_id: CoachId;
+          coach_note: string;
+        }[]
+      >(`jump_logs?${logQs.toString()}`),
+      sbFetch<
+        {
+          id: string;
+          booking_number: string;
+          athlete_name: string;
+          clip_title: string;
+          video_url_or_note: string;
+          coach_id: CoachId;
+          coach_feedback: string;
+          status: "REVIEWED" | "PENDING_REVIEW";
+          submitted_at: string;
+        }[]
+      >(`video_submissions?${vidQs.toString()}`),
+    ]);
+
+    return {
+      booking,
+      jumpLogs: logsRaw.map((l) => ({
+        id: l.id,
+        bookingNumber: l.booking_number,
+        athleteName: l.athlete_name,
+        weekLabel: l.week_label,
+        recordedDate: l.recorded_date,
+        standingReachCm: Number(l.standing_reach_cm),
+        verticalInches: Number(l.vertical_inches),
+        coachId: l.coach_id,
+        coachNote: l.coach_note,
+      })),
+      videoSubmissions: vidsRaw.map((v) => ({
+        id: v.id,
+        bookingNumber: v.booking_number,
+        athleteName: v.athlete_name,
+        clipTitle: v.clip_title,
+        videoUrlOrNote: v.video_url_or_note,
+        coachId: v.coach_id,
+        coachFeedback: v.coach_feedback,
+        status: v.status,
+        submittedAt: v.submitted_at,
+      })),
+    };
+  }
+
+  return {
+    booking,
+    jumpLogs: memJumpLogs.filter((l) => l.bookingNumber === booking.bookingNumber),
+    videoSubmissions: memVideos.filter((v) => v.bookingNumber === booking.bookingNumber),
+  };
+}
+
+export async function updateAthleteDrillOrPain(
+  bookingNumber: string,
+  contactVerify: string,
+  patch: {
+    toggleDrillId?: string;
+    morningPainScore?: number;
+    activePainTrackId?: PainTrackId;
+  }
+) {
+  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
+  if (!booking) return null;
+
+  let nextDrills = [...booking.completedDrills];
+  if (patch.toggleDrillId) {
+    nextDrills = nextDrills.includes(patch.toggleDrillId)
+      ? nextDrills.filter((d) => d !== patch.toggleDrillId)
+      : [...nextDrills, patch.toggleDrillId];
+  }
+
+  let nextPainScore = booking.morningPainScore;
+  let nextTrack = booking.activePainTrackId;
+
+  if (typeof patch.morningPainScore === "number") {
+    nextPainScore = Math.min(10, Math.max(0, Math.round(patch.morningPainScore)));
+    if (nextPainScore >= 3 && nextTrack === "healthy") {
+      nextTrack = "patellar";
+    } else if (nextPainScore < 3 && (nextTrack === "patellar" || nextTrack === "achilles")) {
+      nextTrack = "healthy";
+    }
+  }
+  if (patch.activePainTrackId) {
+    nextTrack = patch.activePainTrackId;
+  }
+
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ booking_number: `eq.${booking.bookingNumber}` });
+    await sbFetch(`bookings?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        completed_drills: nextDrills,
+        morning_pain_score: nextPainScore,
+        active_pain_track: nextTrack,
+      }),
+    });
+  } else {
+    booking.completedDrills = nextDrills;
+    booking.morningPainScore = nextPainScore;
+    booking.activePainTrackId = nextTrack;
+  }
+
+  return lookupAthletePortalData(bookingNumber, contactVerify);
+}
+
+export async function addVerifiedAthleteVideo(
+  bookingNumber: string,
+  contactVerify: string,
+  clipTitle: string,
+  videoUrlOrNote: string,
+  coachId: CoachId
+) {
+  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
+  if (!booking) return null;
+
+  const feedback = "Queued for technique review. Check back after coach notes update.";
+  if (getSupabaseConfig()) {
+    await sbFetch("video_submissions", {
+      method: "POST",
+      body: JSON.stringify({
+        booking_number: booking.bookingNumber,
+        athlete_name: booking.athleteName,
+        clip_title: clipTitle,
+        video_url_or_note: videoUrlOrNote,
+        coach_id: coachId,
+        coach_feedback: feedback,
+        status: "PENDING_REVIEW",
+        submitted_at: formatManilaDateShort(),
+      }),
+    });
+  } else {
+    memVideos.unshift({
+      id: `vid-${Date.now()}`,
+      bookingNumber: booking.bookingNumber,
+      athleteName: booking.athleteName,
+      clipTitle,
+      videoUrlOrNote,
+      coachId,
+      coachFeedback: feedback,
+      status: "PENDING_REVIEW",
+      submittedAt: formatManilaDateShort(),
+    });
+  }
+
+  return lookupAthletePortalData(bookingNumber, contactVerify);
+}
+
+export async function addJumpLogForBooking(entry: {
+  bookingNumber: string;
+  verticalInches: number;
+  standingReachCm?: number;
+  coachId: CoachId;
+  coachNote: string;
+  verifiedByContact?: string;
+}) {
+  let target: BookingRecord | null = null;
+  if (entry.verifiedByContact !== undefined) {
+    target = await findVerifiedBooking(entry.bookingNumber, entry.verifiedByContact);
+  } else if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ select: "*", booking_number: `eq.${entry.bookingNumber}`, limit: "1" });
+    const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`);
+    if (rows[0]) target = mapSbBooking(rows[0]);
+  } else {
+    target = memBookings.find((b) => b.bookingNumber === entry.bookingNumber) ?? null;
+  }
+
+  if (!target) return null;
+
+  const reachCm = entry.standingReachCm ?? target.standingReachCm;
+  const vert = Math.round(entry.verticalInches * 10) / 10;
+
+  if (getSupabaseConfig()) {
+    const existingQs = new URLSearchParams({
+      select: "id",
+      booking_number: `eq.${target.bookingNumber}`,
+    });
+    const existing = await sbFetch<{ id: string }[]>(`jump_logs?${existingQs.toString()}`);
+    const nextWeek = `W${existing.length + 1}`;
+    await sbFetch("jump_logs", {
+      method: "POST",
+      body: JSON.stringify({
+        booking_number: target.bookingNumber,
+        athlete_name: target.athleteName,
+        week_label: nextWeek,
+        recorded_date: formatManilaDateShort(),
+        standing_reach_cm: reachCm,
+        vertical_inches: vert,
+        coach_id: entry.coachId,
+        coach_note: entry.coachNote,
+      }),
+    });
+    const patchQs = new URLSearchParams({ booking_number: `eq.${target.bookingNumber}` });
+    await sbFetch(`bookings?${patchQs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        current_vertical_in: Math.max(target.currentVerticalIn, vert),
+        standing_reach_cm: reachCm,
+      }),
+    });
+  } else {
+    const existing = memJumpLogs.filter((l) => l.bookingNumber === target.bookingNumber);
+    memJumpLogs.push({
+      id: `jl-${Date.now()}`,
+      bookingNumber: target.bookingNumber,
+      athleteName: target.athleteName,
+      weekLabel: `W${existing.length + 1}`,
+      recordedDate: formatManilaDateShort(),
+      standingReachCm: reachCm,
+      verticalInches: vert,
+      coachId: entry.coachId,
+      coachNote: entry.coachNote,
+    });
+    target.currentVerticalIn = Math.max(target.currentVerticalIn, vert);
+    target.standingReachCm = reachCm;
+  }
+
+  return true;
+}
+
+export async function getAdminSnapshot() {
+  if (getSupabaseConfig()) {
+    const [bRaw, lRaw, vRaw, iRaw] = await Promise.all([
+      sbFetch<SbBookingRow[]>("bookings?select=*&order=created_at.desc"),
+      sbFetch<
+        {
+          id: string;
+          booking_number: string;
+          athlete_name: string;
+          week_label: string;
+          recorded_date: string;
+          standing_reach_cm: number;
+          vertical_inches: number;
+          coach_id: CoachId;
+          coach_note: string;
+        }[]
+      >("jump_logs?select=*&order=created_at.asc"),
+      sbFetch<
+        {
+          id: string;
+          booking_number: string;
+          athlete_name: string;
+          clip_title: string;
+          video_url_or_note: string;
+          coach_id: CoachId;
+          coach_feedback: string;
+          status: "REVIEWED" | "PENDING_REVIEW";
+          submitted_at: string;
+        }[]
+      >("video_submissions?select=*&order=created_at.desc"),
+      sbFetch<
+        {
+          id: string;
+          name: string;
+          age: string;
+          phone: string;
+          email: string;
+          source_channel: SourceChannelId;
+          social_handle: string;
+          interest: string;
+          message: string;
+          resolved: boolean;
+          created_at: string;
+        }[]
+      >("inquiries?select=*&order=created_at.desc"),
+    ]);
+
+    return {
+      storageMode: "supabase" as const,
+      bookings: bRaw.map(mapSbBooking),
+      jumpLogs: lRaw.map((l) => ({
+        id: l.id,
+        bookingNumber: l.booking_number,
+        athleteName: l.athlete_name,
+        weekLabel: l.week_label,
+        recordedDate: l.recorded_date,
+        standingReachCm: Number(l.standing_reach_cm),
+        verticalInches: Number(l.vertical_inches),
+        coachId: l.coach_id,
+        coachNote: l.coach_note,
+      })),
+      videoSubmissions: vRaw.map((v) => ({
+        id: v.id,
+        bookingNumber: v.booking_number,
+        athleteName: v.athlete_name,
+        clipTitle: v.clip_title,
+        videoUrlOrNote: v.video_url_or_note,
+        coachId: v.coach_id,
+        coachFeedback: v.coach_feedback,
+        status: v.status,
+        submittedAt: v.submitted_at,
+      })),
+      inquiries: iRaw.map((i) => ({
+        id: i.id,
+        name: i.name,
+        age: i.age,
+        phone: i.phone,
+        email: i.email,
+        sourceChannel: i.source_channel,
+        socialHandle: i.social_handle,
+        interest: i.interest,
+        message: i.message,
+        resolved: Boolean(i.resolved),
+        createdAt: i.created_at,
+      })),
+    };
+  }
+
+  return {
+    storageMode: "local_memory" as const,
+    bookings: [...memBookings],
+    jumpLogs: [...memJumpLogs],
+    videoSubmissions: [...memVideos],
+    inquiries: [...memInquiries],
+  };
+}
+
+export async function adminUpdateBookingStatus(id: string, status: BookingRecordStatus) {
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${id}` });
+    await sbFetch(`bookings?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    });
+    return true;
+  }
+  const found = memBookings.find((b) => b.id === id);
+  if (!found) return false;
+  found.status = status;
+  return true;
+}
+
+export async function adminToggleInquiryResolved(id: string, resolved: boolean) {
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${id}` });
+    await sbFetch(`inquiries?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({ resolved }),
+    });
+    return true;
+  }
+  const found = memInquiries.find((i) => i.id === id);
+  if (!found) return false;
+  found.resolved = resolved;
+  return true;
+}
+
+export async function adminReviewVideo(id: string, coachFeedback: string) {
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${id}` });
+    await sbFetch(`video_submissions?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({ coach_feedback: coachFeedback, status: "REVIEWED" }),
+    });
+    return true;
+  }
+  const found = memVideos.find((v) => v.id === id);
+  if (!found) return false;
+  found.coachFeedback = coachFeedback;
+  found.status = "REVIEWED";
+  return true;
+}

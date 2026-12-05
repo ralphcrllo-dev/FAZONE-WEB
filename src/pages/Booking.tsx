@@ -1,0 +1,875 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Icon } from "../components/Icons";
+import { COACHES, type CoachId, getCoachById } from "../config";
+import {
+  BOOKING_PROGRAMS,
+  DEFAULT_SOURCE_CHANNEL,
+  DIGITAL_SLOT_LABEL,
+  SOURCE_CHANNELS,
+  SPORTS,
+  TIME_SLOTS,
+  type AthleteInfo,
+  type BookingState,
+  type ProgramId,
+  type RimStatus,
+  type SourceChannelId,
+  type TakeoffStyle,
+  fromISO,
+  getAssignedCoachName,
+  getProgram,
+  longDate,
+  peso,
+  toISO,
+} from "../data";
+import { fetchPublicSlots, type SlotAvailabilityResponse } from "../lib/api";
+import type { Route } from "../router";
+
+const STEPS = ["Program", "Date", "Time", "Athlete", "Confirm"] as const;
+const TITLES = [
+  "Select your training program and coach",
+  "Pick your court session or start date",
+  "Reserve a facility time slot",
+  "Complete your athlete intake profile",
+  "Review and proceed to payment",
+] as const;
+
+type ProgramFilter = "all" | "facility" | "digital";
+
+const RIM_STATUS_OPTIONS: RimStatus[] = [
+  "Below backboard / net",
+  "Touching backboard / 2.24 m women's net",
+  "Grazing 3.05 m (10 ft) rim / 2.43 m men's net",
+  "Dunking / above-antenna spiker",
+];
+
+const TAKEOFF_OPTIONS: TakeoffStyle[] = ["One-Foot Jumper", "Two-Foot Jumper", "Hybrid / Both"];
+
+type Errors = Partial<Record<keyof AthleteInfo, string>>;
+
+function validate(a: AthleteInfo): Errors {
+  const e: Errors = {};
+  if (a.fullName.trim().length < 2) {
+    e.fullName = "Enter the athlete's full name.";
+  }
+  const age = Number(a.age);
+  if (!a.age.trim() || !Number.isInteger(age) || age < 5 || age > 85) {
+    e.age = "Enter an age between 5 and 85.";
+  } else if (age < 18 && !a.guardianConsent) {
+    e.guardianConsent = "Athletes under 18 require parent or guardian consent.";
+  }
+  if (!a.sport) {
+    e.sport = "Select a primary sport so your coach sets the right load.";
+  }
+  const digits = a.phone.replace(/[\s-]/g, "");
+  if (!/^(\+?63|0)?9\d{9}$/.test(digits)) {
+    e.phone = "Enter a Philippine mobile number such as 0917 482 1190.";
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(a.email.trim())) {
+    e.email = "Enter a valid email address for your booking ticket.";
+  }
+  const h = Number(a.height);
+  if (!a.height.trim() || !Number.isFinite(h) || h < 120 || h > 230) {
+    e.height = "Enter height in cm between 120 and 230.";
+  }
+  const w = Number(a.weight);
+  if (!a.weight.trim() || !Number.isFinite(w) || w < 35 || w > 180) {
+    e.weight = "Enter weight in kg between 35 and 180.";
+  }
+  return e;
+}
+
+function getModeLabel(mode: string): string {
+  if (mode === "DIGITAL_PROGRAM") return "Digital program";
+  if (mode === "HYBRID_PASS") return "Digital + 4 gym sessions";
+  return "In-person 1-on-1 / clinic";
+}
+
+function parseSlotMinutes(slot: string): number {
+  const match = /^(\d{1,2}):(\d{2})\s(AM|PM)$/.exec(slot.trim());
+  if (!match) return 0;
+  let hr = Number(match[1]) % 12;
+  if (match[3] === "PM") hr += 12;
+  return hr * 60 + Number(match[2]);
+}
+
+function getManilaClock(): { todayIso: string; minutesNow: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+  const read = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return {
+    todayIso: `${read("year")}-${read("month")}-${read("day")}`,
+    minutesNow: Number(read("hour")) * 60 + Number(read("minute")),
+  };
+}
+
+function Calendar({ value, onPick }: { value: string | null; onPick: (iso: string) => void }) {
+  const today = useMemo(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }, []);
+  const [cursor, setCursor] = useState(() => {
+    const base = value ? fromISO(value) : today;
+    return new Date(base.getFullYear(), base.getMonth(), 1);
+  });
+
+  const y = cursor.getFullYear();
+  const m = cursor.getMonth();
+  const days = new Date(y, m + 1, 0).getDate();
+  const offset = new Date(y, m, 1).getDay();
+  const cells = [
+    ...Array<null>(offset).fill(null),
+    ...Array.from({ length: days }, (_, i) => new Date(y, m, i + 1)),
+  ];
+  const minMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+  const maxMonth = new Date(today.getFullYear(), today.getMonth() + 2, 1);
+
+  return (
+    <div className="calendar">
+      <div className="cal-head">
+        <button
+          type="button"
+          className="cal-nav"
+          aria-label="Previous month"
+          disabled={cursor <= minMonth}
+          onClick={() => setCursor(new Date(y, m - 1, 1))}
+        >
+          <Icon name="back" size={18} />
+        </button>
+        <strong>{cursor.toLocaleDateString("en-PH", { month: "long", year: "numeric" })}</strong>
+        <button
+          type="button"
+          className="cal-nav"
+          aria-label="Next month"
+          disabled={cursor >= maxMonth}
+          onClick={() => setCursor(new Date(y, m + 1, 1))}
+        >
+          <Icon name="chevron" size={18} />
+        </button>
+      </div>
+      <div className="cal-grid">
+        {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => (
+          <span className="cal-dow" key={i}>
+            {d}
+          </span>
+        ))}
+        {cells.map((d, i) => {
+          if (!d) return <span key={i} />;
+          const iso = toISO(d);
+          const off = d < today || d.getDay() === 0;
+          const sel = value === iso;
+          return (
+            <button
+              type="button"
+              key={iso}
+              disabled={off}
+              onClick={() => onPick(iso)}
+              className={`cal-day${sel ? " is-selected" : ""}${iso === toISO(today) ? " is-today" : ""}`}
+            >
+              {d.getDate()}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  htmlFor,
+  error,
+  hint,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  error?: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="field">
+      <label htmlFor={htmlFor}>{label}</label>
+      {children}
+      {error ? (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      ) : (
+        hint && <p className="field-hint">{hint}</p>
+      )}
+    </div>
+  );
+}
+
+export default function Booking({
+  booking,
+  update,
+  step,
+  setStep,
+  go,
+}: {
+  booking: BookingState;
+  update: (p: Partial<BookingState>) => void;
+  step: number;
+  setStep: (s: number) => void;
+  go: (r: Route) => void;
+}) {
+  const [touched, setTouched] = useState<Partial<Record<keyof AthleteInfo, boolean>>>({});
+  const [tried, setTried] = useState(false);
+  const [filter, setFilter] = useState<ProgramFilter>("all");
+  const [coachLockedByUser, setCoachLockedByUser] = useState(false);
+  const [slotsData, setSlotsData] = useState<SlotAvailabilityResponse | null>(null);
+  const [slotsLoading, setSlotsLoading] = useState(false);
+
+  const program = getProgram(booking.programId);
+  const isDigitalOnly = program?.mode === "DIGITAL_PROGRAM";
+  const assignedCoach = getCoachById(booking.athlete.coachId || program?.defaultCoachId || "flight");
+  const activeChannel =
+    SOURCE_CHANNELS.find((c) => c.id === booking.athlete.sourceChannel) ?? DEFAULT_SOURCE_CHANNEL;
+
+  // Fetch server slot capacities whenever step === 2 and a facility date is picked
+  useEffect(() => {
+    if (step !== 2 || !booking.date || !booking.programId || isDigitalOnly) {
+      return;
+    }
+    let cancelled = false;
+    setSlotsLoading(true);
+    fetchPublicSlots(booking.date, booking.programId)
+      .then((res) => {
+        if (!cancelled) setSlotsData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setSlotsData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setSlotsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [step, booking.date, booking.programId, isDigitalOnly]);
+
+  const filteredPrograms = useMemo(() => {
+    if (filter === "facility") {
+      return BOOKING_PROGRAMS.filter((p) => p.mode === "FACILITY_SESSION");
+    }
+    if (filter === "digital") {
+      return BOOKING_PROGRAMS.filter((p) => p.mode === "DIGITAL_PROGRAM" || p.mode === "HYBRID_PASS");
+    }
+    return BOOKING_PROGRAMS;
+  }, [filter]);
+
+  const errors = validate(booking.athlete);
+  const show = (k: keyof AthleteInfo) => (tried || touched[k] ? errors[k] : undefined);
+
+  const setAthlete = <K extends keyof AthleteInfo>(k: K, v: AthleteInfo[K]) =>
+    update({ athlete: { ...booking.athlete, [k]: v } });
+
+  const bind = (k: keyof AthleteInfo) => ({
+    id: `athlete-${k}`,
+    value: String(booking.athlete[k]),
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
+      setAthlete(k, e.target.value as AthleteInfo[typeof k]),
+    onBlur: () => setTouched((t) => ({ ...t, [k]: true })),
+    "aria-invalid": Boolean(show(k)),
+  });
+
+  const estimateStandingReach = () => {
+    const h = Number(booking.athlete.height) || 175;
+    setAthlete("standingReach", String(Math.round(h * 1.31)));
+  };
+
+  const selectProgram = (id: ProgramId) => {
+    const picked = getProgram(id);
+    if (!picked) return;
+    const nextPatch: Partial<BookingState> = {
+      programId: id,
+      athlete: {
+        ...booking.athlete,
+        coachId: coachLockedByUser ? booking.athlete.coachId : picked.defaultCoachId,
+      },
+    };
+    if (picked.mode === "DIGITAL_PROGRAM") {
+      const { todayIso } = getManilaClock();
+      nextPatch.date = todayIso;
+      nextPatch.time = DIGITAL_SLOT_LABEL;
+      if (booking.method === "cash") nextPatch.method = "qrph";
+    } else if (booking.time === DIGITAL_SLOT_LABEL) {
+      nextPatch.time = null;
+    }
+    update(nextPatch);
+  };
+
+  const pickCoach = (coachId: CoachId) => {
+    setCoachLockedByUser(true);
+    setAthlete("coachId", coachId);
+  };
+
+  const canContinue =
+    (step === 0 && !!booking.programId) ||
+    (step === 1 && !!booking.date) ||
+    (step === 2 && !!booking.time) ||
+    step === 3 ||
+    (step === 4 && !!program && !!booking.date && !!booking.time && Object.keys(errors).length === 0);
+
+  const next = () => {
+    if (step === 0 && isDigitalOnly) {
+      const { todayIso } = getManilaClock();
+      update({
+        date: todayIso,
+        time: DIGITAL_SLOT_LABEL,
+        method: booking.method === "cash" ? "qrph" : booking.method,
+      });
+      setStep(3);
+      return;
+    }
+    if (step === 3) {
+      setTried(true);
+      if (Object.keys(errors).length > 0) return;
+      setStep(4);
+      return;
+    }
+    if (step === 4) {
+      if (Object.keys(errors).length > 0) {
+        setStep(3);
+        return;
+      }
+      go("payment");
+      return;
+    }
+    setStep(step + 1);
+  };
+
+  const back = () => {
+    if (step === 0) {
+      go("home");
+      return;
+    }
+    if (step === 3 && isDigitalOnly) {
+      setStep(0);
+      return;
+    }
+    setStep(step - 1);
+  };
+
+  const { todayIso, minutesNow } = getManilaClock();
+  const ageNum = Number(booking.athlete.age);
+  const needsGuardian = Number.isFinite(ageNum) && ageNum > 0 && ageNum < 18;
+  const pageTitleText = TITLES[step] ?? TITLES[0];
+  const primaryBarLabel =
+    step === 4
+      ? "Proceed to payment"
+      : step === 0 && isDigitalOnly
+        ? "Continue to athlete profile"
+        : "Continue";
+
+  return (
+    <div className="flow">
+      <div className="flow-inner">
+        <button type="button" className="back-link" onClick={back}>
+          <Icon name="back" size={18} />
+          {step === 0 ? "Home" : "Back"}
+        </button>
+
+        <ol className="steps" aria-label="Booking progress">
+          {STEPS.map((label, i) => {
+            const skippedDigitalStep = isDigitalOnly && (i === 1 || i === 2);
+            const state = i < step ? "done" : i === step ? "current" : "todo";
+            return (
+              <li
+                key={label}
+                className={`step step--${state}`}
+                style={skippedDigitalStep ? { opacity: 0.4 } : undefined}
+              >
+                <span className="step-dot">{i < step ? <Icon name="check" size={14} /> : i + 1}</span>
+                <span>{label}</span>
+              </li>
+            );
+          })}
+        </ol>
+
+        <div className="flow-head">
+          <h1
+            className="flow-title"
+            style={{ textTransform: "none", letterSpacing: "-0.025em", fontSize: "clamp(1.6rem, 3.2vw, 2.25rem)" }}
+          >
+            {pageTitleText}
+          </h1>
+          <p className="flow-sub">
+            Step {step + 1} of {STEPS.length}
+            {program ? ` · ${program.name}` : ""}
+          </p>
+        </div>
+
+        {/* STEP 0: PROGRAM & COACH */}
+        {step === 0 && (
+          <div style={{ display: "grid", gap: "1.5rem" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.75rem" }}>
+              <div style={{ display: "inline-flex", flexWrap: "wrap", gap: "0.45rem" }} role="tablist" aria-label="Filter training programs">
+                {(
+                  [
+                    { id: "all", label: "All Offerings (5)" },
+                    { id: "facility", label: "In-Person Court Sessions" },
+                    { id: "digital", label: "8-Week Digital & Hybrid" },
+                  ] as const
+                ).map((t) => {
+                  const isActive = filter === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setFilter(t.id)}
+                      style={{
+                        padding: "0.45rem 0.9rem",
+                        borderRadius: "var(--fa-radius-pill)",
+                        border: isActive ? "1px solid var(--fa-green)" : "1px solid var(--fa-border)",
+                        background: isActive ? "var(--fa-green)" : "var(--fa-surface)",
+                        color: isActive ? "var(--fa-green-ink)" : "var(--fa-white)",
+                        fontSize: "0.84rem",
+                        fontWeight: isActive ? 700 : 500,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {booking.athlete.sourceChannel !== "web" && (
+                <span style={{ fontSize: "0.8rem", color: "var(--fa-green)", fontWeight: 600 }}>
+                  Intake source: {activeChannel.shortLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="program-pick" role="radiogroup" aria-label="Program">
+              {filteredPrograms.map((p) => {
+                const selected = booking.programId === p.id;
+                const lead = getCoachById(p.defaultCoachId);
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    key={p.id}
+                    className={`pick-card${selected ? " is-selected" : ""}`}
+                    onClick={() => selectProgram(p.id)}
+                  >
+                    <img src={p.image} alt={p.name} />
+                    <div className="pick-body">
+                      <div className="pick-top">
+                        <strong>{p.name}</strong>
+                        <span className="pick-price" style={{ fontVariantNumeric: "tabular-nums" }}>
+                          {peso(p.price)}
+                        </span>
+                      </div>
+                      <p>{p.blurb}</p>
+                      <small style={{ color: "var(--fa-text-muted)" }}>
+                        {p.duration} · {getModeLabel(p.mode)} · Lead: {lead.name}
+                      </small>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              style={{
+                padding: "1.25rem",
+                borderRadius: "var(--fa-radius-card)",
+                border: "1px solid var(--fa-border)",
+                background: "var(--fa-surface)",
+                display: "grid",
+                gap: "0.9rem",
+              }}
+            >
+              <div>
+                <strong style={{ display: "block", fontSize: "1rem", fontFamily: "var(--fa-display)" }}>
+                  Select your FA Zone coach
+                </strong>
+                <p className="muted" style={{ fontSize: "0.84rem", marginTop: "0.2rem" }}>
+                  Choose Coach Flight Albiso, Coach Ralph Carillo, or Coach Chen Mendoza for your assessment, 1-on-1 coaching, or portal review.
+                </p>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Assigned FA Zone coach"
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
+                  gap: "0.75rem",
+                }}
+              >
+                {COACHES.map((coach) => {
+                  const isCoachSelected = (booking.athlete.coachId || program?.defaultCoachId || "flight") === coach.id;
+                  return (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isCoachSelected}
+                      key={coach.id}
+                      onClick={() => pickCoach(coach.id)}
+                      style={{
+                        textAlign: "left",
+                        padding: "1rem",
+                        borderRadius: "var(--fa-radius-card)",
+                        border: isCoachSelected ? "1.5px solid var(--fa-green)" : "1px solid var(--fa-border)",
+                        background: isCoachSelected ? "#1d2a1b" : "var(--fa-surface-raised)",
+                        color: "var(--fa-white)",
+                        cursor: "pointer",
+                        display: "grid",
+                        gap: "0.25rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                        <strong style={{ fontFamily: "var(--fa-display)", fontSize: "1rem", fontWeight: 700 }}>
+                          {coach.name}
+                        </strong>
+                        {isCoachSelected && <Icon name="check" size={16} />}
+                      </div>
+                      <span style={{ fontSize: "0.8rem", color: "var(--fa-green)", fontWeight: 600 }}>
+                        {coach.role}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 1: FACILITY DATE */}
+        {step === 1 && !isDigitalOnly && (
+          <Calendar
+            value={booking.date}
+            onPick={(iso) =>
+              update({
+                date: iso,
+                time: booking.date === iso && booking.time !== DIGITAL_SLOT_LABEL ? booking.time : null,
+              })
+            }
+          />
+        )}
+
+        {/* STEP 2: FACILITY TIME SLOT */}
+        {step === 2 && booking.date && !isDigitalOnly && (
+          <div>
+            <p className="flow-date">{longDate(booking.date)}</p>
+            {slotsLoading && (
+              <p className="muted" style={{ fontSize: "0.86rem", marginBottom: "0.75rem" }}>
+                Checking live Thunderbird court slot availability...
+              </p>
+            )}
+            <div className="slots" role="radiogroup" aria-label="Time slot">
+              {TIME_SLOTS.map((t) => {
+                const maxCap = slotsData?.maxCapacity ?? program?.maxCapacity ?? 2;
+                const serverSlot = slotsData?.slots[t];
+                const remaining = serverSlot ? serverSlot.remaining : maxCap;
+                const isTodayPast = booking.date === todayIso && parseSlotMinutes(t) <= minutesNow + 15;
+                const disabled = remaining === 0 || isTodayPast;
+                const sel = booking.time === t && !disabled;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={sel}
+                    key={t}
+                    disabled={disabled}
+                    className={`slot${sel ? " is-selected" : ""}`}
+                    onClick={() => update({ time: t })}
+                  >
+                    <Icon name="clock" size={18} />
+                    <strong>{t}</strong>
+                    <small style={{ fontVariantNumeric: "tabular-nums" }}>
+                      {isTodayPast
+                        ? "Cutoff passed"
+                        : remaining === 0
+                          ? `Full (0 of ${maxCap} slots open)`
+                          : `${remaining} of ${maxCap} slots open`}
+                    </small>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* STEP 3: ATHLETE INTAKE */}
+        {step === 3 && (
+          <form className="athlete-form" noValidate onSubmit={(e) => e.preventDefault()}>
+            <div className="field-row">
+              <Field label="Full name" htmlFor="athlete-fullName" error={show("fullName")}>
+                <input type="text" autoComplete="name" placeholder="Juan Dela Cruz" {...bind("fullName")} />
+              </Field>
+              <Field label="Age" htmlFor="athlete-age" error={show("age")}>
+                <input type="number" inputMode="numeric" min={5} max={85} placeholder="20" {...bind("age")} />
+              </Field>
+            </div>
+
+            {needsGuardian && (
+              <div
+                style={{
+                  padding: "0.9rem 1rem",
+                  borderRadius: "var(--corner-md)",
+                  border: show("guardianConsent") ? "1px solid var(--fa-danger)" : "1px solid var(--fa-border-strong)",
+                  background: "var(--fa-surface-raised)",
+                }}
+              >
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "0.65rem", cursor: "pointer", fontSize: "0.86rem" }}>
+                  <input
+                    id="athlete-guardianConsent"
+                    type="checkbox"
+                    checked={booking.athlete.guardianConsent}
+                    onChange={(e) => {
+                      setTouched((t) => ({ ...t, guardianConsent: true }));
+                      setAthlete("guardianConsent", e.target.checked);
+                    }}
+                    style={{ width: "1.15rem", height: "1.15rem", accentColor: "var(--fa-green)", marginTop: "0.15rem" }}
+                  />
+                  <span>
+                    I confirm a parent or legal guardian approves participation in FA Zone jump training for this athlete under 18.
+                  </span>
+                </label>
+                {show("guardianConsent") && (
+                  <p className="field-error" role="alert" style={{ marginTop: "0.45rem" }}>
+                    {show("guardianConsent")}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="field-row">
+              <Field label="Primary sport & position" htmlFor="athlete-sport" error={show("sport")}>
+                <select {...bind("sport")}>
+                  <option value="">Select your sport</option>
+                  {SPORTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Assigned FA Zone coach" htmlFor="athlete-coachId">
+                <select
+                  id="athlete-coachId"
+                  value={booking.athlete.coachId}
+                  onChange={(e) => pickCoach(e.target.value as CoachId)}
+                >
+                  {COACHES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.role})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+
+            <div className="field-row">
+              <Field label="Contact number (PH mobile)" htmlFor="athlete-phone" error={show("phone")}>
+                <input type="tel" inputMode="tel" autoComplete="tel" placeholder="0917 482 1190" {...bind("phone")} />
+              </Field>
+              <Field label="Email address" htmlFor="athlete-email" error={show("email")}>
+                <input type="email" inputMode="email" autoComplete="email" placeholder="athlete@email.com" {...bind("email")} />
+              </Field>
+            </div>
+
+            <div className="field-row">
+              <Field label="Where did you find FA Zone?" htmlFor="athlete-sourceChannel">
+                <select
+                  id="athlete-sourceChannel"
+                  value={booking.athlete.sourceChannel}
+                  onChange={(e) => setAthlete("sourceChannel", e.target.value as SourceChannelId)}
+                >
+                  {SOURCE_CHANNELS.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field
+                label="Messenger name or handle (optional)"
+                htmlFor="athlete-socialHandle"
+                hint="Helps Coach Flight, Coach Ralph, and Coach Chen link prior DMs."
+              >
+                <input type="text" placeholder="@username or Messenger name" {...bind("socialHandle")} />
+              </Field>
+            </div>
+
+            <div className="field-row">
+              <Field label="Height (cm)" htmlFor="athlete-height" error={show("height")}>
+                <input type="number" inputMode="decimal" placeholder="178" {...bind("height")} />
+              </Field>
+              <Field label="Weight (kg)" htmlFor="athlete-weight" error={show("weight")}>
+                <input type="number" inputMode="decimal" placeholder="72" {...bind("weight")} />
+              </Field>
+            </div>
+
+            <div className="field-row">
+              <Field
+                label="Standing reach (cm, optional)"
+                htmlFor="athlete-standingReach"
+                hint="Flat-footed with one arm overhead."
+              >
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <input type="number" inputMode="decimal" placeholder="233" {...bind("standingReach")} />
+                  <button
+                    type="button"
+                    className="fa-btn fa-btn--ghost fa-btn--small"
+                    onClick={estimateStandingReach}
+                    title="Estimate standing reach from height (Height x 1.31)"
+                  >
+                    Estimate
+                  </button>
+                </div>
+              </Field>
+              <Field
+                label="Current vertical jump (inches, optional)"
+                htmlFor="athlete-currentVertical"
+                hint="Leave blank if booking your baseline test."
+              >
+                <input type="number" inputMode="decimal" step="0.1" placeholder="28.0" {...bind("currentVertical")} />
+              </Field>
+            </div>
+
+            <div className="field-row">
+              <Field label="Current rim or net reach" htmlFor="athlete-rimStatus">
+                <select
+                  id="athlete-rimStatus"
+                  value={booking.athlete.rimStatus}
+                  onChange={(e) => setAthlete("rimStatus", e.target.value as RimStatus)}
+                >
+                  {RIM_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Primary takeoff style" htmlFor="athlete-takeoffStyle">
+                <select
+                  id="athlete-takeoffStyle"
+                  value={booking.athlete.takeoffStyle}
+                  onChange={(e) => setAthlete("takeoffStyle", e.target.value as TakeoffStyle)}
+                >
+                  {TAKEOFF_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+
+            <Field
+              label="Injury history, knee/ankle pain notes, or jump goal (optional)"
+              htmlFor="athlete-injuryNotes"
+            >
+              <textarea rows={2} placeholder="Patellar tendon tenderness, ankle sprain history, first dunk goal..." {...bind("injuryNotes")} />
+            </Field>
+
+            <p className="form-note">
+              Your details remain private under the Philippine Data Privacy Act (RA 10173). {assignedCoach.name} uses them to calibrate plyometric contact volume and lifting loads.
+            </p>
+          </form>
+        )}
+
+        {/* STEP 4: CONFIRM REVIEW */}
+        {step === 4 && program && booking.date && booking.time && (
+          <div className="confirm">
+            <div className="confirm-card">
+              {[
+                ["Program", `${program.name} (${getModeLabel(program.mode)})`, 0],
+                ["Assigned coach", getAssignedCoachName(booking.athlete.coachId, booking.programId), 0],
+                [
+                  "Schedule",
+                  isDigitalOnly
+                    ? `${program.duration} · Instant Portal Verification`
+                    : `${longDate(booking.date)} · ${booking.time} (${program.duration})`,
+                  isDigitalOnly ? 0 : 1,
+                ],
+                [
+                  "Athlete profile",
+                  `${booking.athlete.fullName}, Age ${booking.athlete.age} · ${booking.athlete.sport}`,
+                  3,
+                ],
+                [
+                  "Measurements",
+                  `${booking.athlete.height} cm · ${booking.athlete.weight} kg · Reach ${
+                    booking.athlete.standingReach || Math.round((Number(booking.athlete.height) || 175) * 1.31)
+                  } cm · ${booking.athlete.takeoffStyle}`,
+                  3,
+                ],
+                [
+                  "Discovery source",
+                  `${activeChannel.label}${booking.athlete.socialHandle ? ` (${booking.athlete.socialHandle})` : ""}`,
+                  3,
+                ],
+              ].map(([k, v, s]) => (
+                <div className="confirm-row" key={String(k)}>
+                  <span>{String(k)}</span>
+                  <strong>{String(v)}</strong>
+                  <button type="button" onClick={() => setStep(Number(s))}>
+                    Change
+                  </button>
+                </div>
+              ))}
+              <div className="confirm-total">
+                <span>Program fee</span>
+                <strong style={{ fontFamily: "var(--fa-mono)", fontVariantNumeric: "tabular-nums" }}>
+                  {peso(program.price)}
+                </strong>
+              </div>
+            </div>
+            <p className="form-note">
+              QR Ph, GCash, Maya, and Bank transfers carry ₱0 extra fee.
+            </p>
+          </div>
+        )}
+      </div>
+
+      <div className="flow-bar">
+        <div className="flow-bar-inner">
+          <div className="flow-bar-summary">
+            {program ? (
+              <>
+                <strong>
+                  {program.name} · {assignedCoach.name}
+                </strong>
+                <span>
+                  {isDigitalOnly
+                    ? `${DIGITAL_SLOT_LABEL} · ${peso(program.price)}`
+                    : booking.date
+                      ? `${longDate(booking.date).split(",")[0] ?? booking.date}${booking.time ? ` · ${booking.time}` : ""} · ${peso(program.price)}`
+                      : peso(program.price)}
+                </span>
+              </>
+            ) : (
+              <span>Select a program and coach above to continue.</span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="fa-btn fa-btn--primary"
+            disabled={!canContinue}
+            onClick={next}
+          >
+            {primaryBarLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
