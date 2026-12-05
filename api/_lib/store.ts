@@ -116,11 +116,14 @@ async function sbFetch<T>(pathAndQuery: string, init?: RequestInit): Promise<T> 
   if (!cfg) {
     throw new Error("Supabase configuration missing.");
   }
+  // Supabase's newer sb_secret_* keys are non-JWT keys and must be sent via `apikey` only;
+  // legacy JWT service_role keys (3 dot-separated parts) accept Authorization: Bearer as well.
+  const isJwtKey = cfg.key.split(".").length === 3;
   const resp = await fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
     ...init,
     headers: {
       apikey: cfg.key,
-      Authorization: `Bearer ${cfg.key}`,
+      ...(isJwtKey ? { Authorization: `Bearer ${cfg.key}` } : {}),
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
