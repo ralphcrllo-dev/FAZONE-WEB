@@ -123,6 +123,13 @@ img {
   border-radius: 0;
   background: var(--fa-glass);
   backdrop-filter: blur(0.75rem);
+  transition: background 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.site-header.is-scrolled {
+  background: rgba(14, 15, 13, 0.98);
+  border-bottom-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
 }
 
 .brand-lockup {
@@ -174,6 +181,7 @@ img {
   background: transparent !important;
   border-color: transparent !important;
   font-weight: 500;
+  transition: color 0.18s ease, transform 0.15s ease !important;
 }
 
 .nav-button:hover,
@@ -1541,5 +1549,10 @@ blockquote {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  [data-reveal] {
+    opacity: 1 !important;
+    transform: none !important;
   }
 }

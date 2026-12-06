@@ -80,9 +80,29 @@ textarea {
 }
 
 .nav-desktop .nav-button {
+  position: relative;
   padding-inline: 0.45rem;
   font-size: 0.9rem;
   white-space: nowrap;
+}
+
+.nav-desktop .nav-button::after {
+  content: "";
+  position: absolute;
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: 0.25rem;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--fa-green);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-desktop .nav-button:hover::after,
+.nav-desktop .nav-button.is-active::after {
+  transform: scaleX(1);
 }
 
 @media (min-width: 72rem) {
@@ -137,6 +157,16 @@ textarea {
     calc(var(--fa-tabbar-height) + var(--fa-safe-bottom) + var(--space-2xl));
   background: var(--fa-black);
   overflow-y: auto;
+  animation: fa-fade-in 0.18s ease-out both;
+}
+
+@keyframes fa-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 .menu-top {
@@ -2210,6 +2240,11 @@ main > .fb-section {
     color: var(--fa-gray-muted);
     font-family: var(--fa-body);
     cursor: pointer;
+    transition: color 0.18s ease, transform 0.15s ease;
+  }
+
+  .tab:active {
+    transform: scale(0.94);
   }
 
   .tab-label {
@@ -2394,9 +2429,13 @@ main > .fb-section {
   }
 }
 
-/* In-page links land below the fixed header */
+/* In-page links land cleanly below the sticky header without double scroll-padding */
 main section[id] {
-  scroll-margin-top: calc(var(--fa-header-height) + var(--space-2xl));
+  scroll-margin-top: var(--fa-header-height);
+}
+
+#court-rentals {
+  scroll-margin-top: calc(var(--fa-header-height) + 1.5rem);
 }
 
 .dash-intro {
@@ -3706,6 +3745,7 @@ main section[id] {
   font-size: 1.05rem;
   text-transform: none;
   color: var(--fa-white);
+  transition: color 0.18s ease;
 }
 
 .thp-faq-list summary span {
@@ -3713,6 +3753,24 @@ main section[id] {
   font-family: var(--fa-display);
   font-size: 1.05rem;
   font-weight: 600;
+  transition: color 0.18s ease;
+}
+
+.thp-faq-list summary:hover span {
+  color: var(--fa-green);
+}
+
+.thp-faq-list summary i {
+  font-style: normal;
+  font-size: 1.25rem;
+  line-height: 1;
+  color: var(--fa-text-muted);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), color 0.18s ease;
+}
+
+.thp-faq-list details[open] summary i {
+  transform: rotate(45deg);
+  color: var(--fa-green);
 }
 
 .thp-faq-list details > p {
@@ -3721,6 +3779,21 @@ main section[id] {
   color: var(--fa-text-secondary);
   font-size: 0.95rem;
   line-height: 1.65;
+}
+
+.thp-faq-list details[open] > p {
+  animation: fa-faq-open 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fa-faq-open {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .footer-title {
@@ -4716,4 +4789,125 @@ main section[id] {
   color: var(--fa-white);
   font-size: 0.94rem;
   line-height: 1.55;
+}
+
+/* ============================================================
+   Navigation Transitions, Route View Fade & Scroll Reveals
+   (Adapted cleanly from Revamp UX, snappy 400ms & sticky-safe)
+   ============================================================ */
+
+/* Pure opacity fade avoids creating a transform containing block on sticky pages */
+.fa-route-view {
+  animation: fa-route-fade 0.22s ease-out both;
+}
+
+@keyframes fa-route-fade {
+  from {
+    opacity: 0.01;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.thp-hero-inner > * {
+  animation: fa-hero-rise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.thp-hero-inner > *:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.thp-hero-inner > *:nth-child(3) {
+  animation-delay: 120ms;
+}
+
+.thp-hero-inner > *:nth-child(4) {
+  animation-delay: 170ms;
+}
+
+.thp-hero-frame {
+  animation: fa-hero-rise 0.48s cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+
+.thp-stats-grid {
+  animation: fa-hero-rise 0.48s cubic-bezier(0.22, 1, 0.36, 1) 190ms both;
+}
+
+@keyframes fa-hero-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+html.fa-motion [data-reveal]:not(.is-visible) {
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+}
+
+[data-reveal] {
+  transition:
+    opacity 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  transition-delay: var(--reveal-delay, 0ms);
+}
+
+html.fa-motion [data-reveal].is-visible {
+  opacity: 1;
+  transform: none;
+}
+
+[data-delay="1"] {
+  --reveal-delay: 55ms;
+}
+
+[data-delay="2"] {
+  --reveal-delay: 110ms;
+}
+
+[data-delay="3"] {
+  --reveal-delay: 165ms;
+}
+
+.feature-card,
+.coach-card,
+.thp-program-card,
+.thp-stat-card {
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s ease,
+    box-shadow 0.22s ease;
+}
+
+.coach-media img {
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .feature-card:hover,
+  .coach-card:hover,
+  .thp-program-card:hover,
+  .thp-stat-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+  }
+
+  .coach-card:hover .coach-media img {
+    transform: scale(1.03);
+  }
+
+  .fa-btn--primary:hover:not(:disabled),
+  .fa-btn--ghost:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+
+  .fa-btn--primary:active:not(:disabled),
+  .fa-btn--ghost:active:not(:disabled) {
+    transform: scale(0.98);
+  }
 }

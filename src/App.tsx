@@ -68,7 +68,10 @@ const STUDIO_HIGHLIGHTS: readonly [string, string][] = [
 ];
 
 function scrollToId(id: string) {
-  document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+  const el = document.getElementById(id);
+  if (!el) return;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
 }
 
 type NavItem = { label: string; route: Route; section?: string; icon: IconName };
@@ -161,7 +164,7 @@ function Home({
 
       {/* Section 2: System (3-column layout adapted from REVAMP Fitness) */}
       <section id="system" className="section thp-section">
-        <div className="section-heading">
+        <div className="section-heading" data-reveal="">
           <h2 className="section-title">The system we use</h2>
           <p className="section-copy">
             Four components built for basketball hoopers and volleyball spikers chasing higher reach.
@@ -169,15 +172,15 @@ function Home({
         </div>
         <div className="thp-why-grid">
           <div className="thp-why-col">
-            {SYSTEM_COMPONENTS.slice(0, 2).map(([title, text]) => (
-              <div className="feature-card" key={title}>
+            {SYSTEM_COMPONENTS.slice(0, 2).map(([title, text], idx) => (
+              <div className="feature-card" key={title} data-reveal="" data-delay={String(idx)}>
                 <h3 className="card-title">{title}</h3>
                 <p>{text}</p>
               </div>
             ))}
           </div>
 
-          <figure className="thp-why-photo">
+          <figure className="thp-why-photo" data-reveal="" data-delay="1">
             <img
               src="/assets/photos/basketball-training.jpg"
               alt="Athlete performing court footwork and takeoff drills inside indoor court"
@@ -188,15 +191,15 @@ function Home({
           </figure>
 
           <div className="thp-why-col">
-            {SYSTEM_COMPONENTS.slice(2, 4).map(([title, text]) => (
-              <div className="feature-card" key={title}>
+            {SYSTEM_COMPONENTS.slice(2, 4).map(([title, text], idx) => (
+              <div className="feature-card" key={title} data-reveal="" data-delay={String(idx + 1)}>
                 <h3 className="card-title">{title}</h3>
                 <p>{text}</p>
               </div>
             ))}
           </div>
         </div>
-        <div className="thp-why-actions">
+        <div className="thp-why-actions" data-reveal="">
           <button
             type="button"
             onClick={() => book("assessment", "flight")}
@@ -209,16 +212,16 @@ function Home({
 
       {/* Section 3: Coaches */}
       <section id="coaches" className="section thp-section">
-        <div className="section-heading">
+        <div className="section-heading" data-reveal="">
           <h2 className="section-title">Our coaches</h2>
         </div>
         <div className="coach-grid">
-          {COACHES.map((coach) => {
+          {COACHES.map((coach, idx) => {
             const shortName = coach.name.replace("Coach ", "");
             const defaultProg: ProgramId =
               coach.id === "ralph" ? "training" : coach.id === "chen" ? "private" : "assessment";
             return (
-              <article className="coach-card" key={coach.id}>
+              <article className="coach-card" key={coach.id} data-reveal="" data-delay={String(idx % 3)}>
                 <div className="coach-media">
                   <img src={coach.avatar} alt={coach.name} />
                 </div>
@@ -242,7 +245,7 @@ function Home({
 
       {/* Section 4: Programs & Pricing (Featured Assessment banner + symmetric 2x2 grid + Court Rentals) */}
       <section id="jump-training" className="section thp-section">
-        <div className="section-heading">
+        <div className="section-heading" data-reveal="">
           <h2 className="section-title">Programs and court sessions</h2>
           <p className="section-copy">
             Book a 1-on-1 North Caloocan court session or unlock the 8-week digital program. QR Ph, GCash, Maya, and Philippine bank transfers carry zero surcharge.
@@ -254,7 +257,10 @@ function Home({
           return (
             <div className="thp-program-stack">
               {featuredProg && (
-                <article className="program-card thp-program-card thp-program-card--featured thp-program-featured-banner">
+                <article
+                  className="program-card thp-program-card thp-program-card--featured thp-program-featured-banner"
+                  data-reveal=""
+                >
                   <div className="thp-program-featured-banner__main">
                     <span className="thp-featured-badge">Recommended Start · Best First Step</span>
                     <div className="thp-program-top">
@@ -282,8 +288,13 @@ function Home({
               )}
 
               <div className="program-grid thp-program-grid-four">
-                {coreGridPrograms.map((program) => (
-                  <article className="program-card thp-program-card" key={program.id}>
+                {coreGridPrograms.map((program, idx) => (
+                  <article
+                    className="program-card thp-program-card"
+                    key={program.id}
+                    data-reveal=""
+                    data-delay={String(idx % 2)}
+                  >
                     <div className="thp-program-top">
                       <span className="thp-program-meta">{program.duration}</span>
                       <strong className="thp-program-price">{peso(program.price)}</strong>
@@ -310,7 +321,7 @@ function Home({
         })()}
 
         <div id="court-rentals" className="thp-court-rentals">
-          <div className="thp-court-rentals__head">
+          <div className="thp-court-rentals__head" data-reveal="">
             <div>
               <p className="eyebrow">Thunderbird facility hourly rentals</p>
               <h3 className="section-title" style={{ fontSize: "clamp(1.35rem, 2.5vw, 1.85rem)", margin: 0 }}>
@@ -322,8 +333,13 @@ function Home({
             </p>
           </div>
           <div className="thp-court-grid">
-            {COURT_RENTAL_PROGRAMS.map((rental) => (
-              <article className="program-card thp-program-card" key={rental.id}>
+            {COURT_RENTAL_PROGRAMS.map((rental, idx) => (
+              <article
+                className="program-card thp-program-card"
+                key={rental.id}
+                data-reveal=""
+                data-delay={String(idx)}
+              >
                 <div className="thp-program-top">
                   <span className="thp-program-meta">{rental.duration}</span>
                   <strong className="thp-program-price">{peso(rental.price)}</strong>
@@ -350,7 +366,7 @@ function Home({
 
       {/* Section 5: Deficit Test Callout */}
       <section id="deficit-test" className="section thp-section">
-        <div className="thp-deficit-callout">
+        <div className="thp-deficit-callout" data-reveal="">
           <div className="thp-deficit-callout__left">
             <p className="eyebrow">Free 5-minute diagnostic</p>
             <h2 className="section-title">Find your vertical jump deficit</h2>
@@ -399,7 +415,7 @@ function Home({
             </div>
           </aside>
 
-          <div className="faq-list thp-faq-list">
+          <div className="faq-list thp-faq-list" data-reveal="">
             {FAQS.map(([question, answer]) => (
               <details key={question}>
                 <summary>
@@ -415,7 +431,7 @@ function Home({
 
       {/* Section 7: Final Bottom Conversion Banner */}
       <section id="ready-cta" className="section thp-section">
-        <div className="thp-final-cta">
+        <div className="thp-final-cta" data-reveal="">
           <p className="eyebrow">Thunderbird, North Caloocan · 8-Week Portal</p>
           <h2 className="section-title">
             Start with a 60-minute assessment or unlock the 8-week program today.
@@ -444,6 +460,8 @@ export default function App() {
   const [booking, setBooking] = useState<BookingState>(EMPTY_BOOKING);
   const [step, setStep] = useState(0);
   const [pendingSection, setPendingSection] = useState<string | null>(null);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
+  const [activeHomeSection, setActiveHomeSection] = useState<string | null>(null);
 
   const update = (patch: Partial<BookingState>) => setBooking((b) => ({ ...b, ...patch }));
 
@@ -546,8 +564,10 @@ export default function App() {
 
   const goSection = (id: string) => {
     setMenuOpen(false);
-    if (route === "home") scrollToId(id);
-    else {
+    if (route === "home") {
+      setActiveHomeSection(id === "coaches" || id === "jump-training" ? id : null);
+      scrollToId(id);
+    } else {
       setPendingSection(id);
       go("home");
     }
@@ -563,9 +583,100 @@ export default function App() {
     if (route === "home" && pendingSection) {
       const id = pendingSection;
       setPendingSection(null);
+      setActiveHomeSection(id === "coaches" || id === "jump-training" ? id : null);
       requestAnimationFrame(() => requestAnimationFrame(() => scrollToId(id)));
     }
   }, [route, pendingSection]);
+
+  // Header scroll elevation + live Home section scroll-spy
+  useEffect(() => {
+    const updateScrollNav = () => {
+      setHeaderScrolled(window.scrollY > 18);
+      if (route !== "home") {
+        setActiveHomeSection(null);
+        return;
+      }
+      const probe = Math.min(window.innerHeight * 0.36, 220);
+      const deficitEl = document.getElementById("deficit-test");
+      const programsEl = document.getElementById("jump-training");
+      const coachesEl = document.getElementById("coaches");
+      if (deficitEl && deficitEl.getBoundingClientRect().top <= probe) {
+        setActiveHomeSection(null);
+        return;
+      }
+      if (programsEl) {
+        const pr = programsEl.getBoundingClientRect();
+        if (pr.top <= probe && pr.bottom > 96) {
+          setActiveHomeSection("jump-training");
+          return;
+        }
+      }
+      if (coachesEl) {
+        const cr = coachesEl.getBoundingClientRect();
+        if (cr.top <= probe && cr.bottom > 96) {
+          setActiveHomeSection("coaches");
+          return;
+        }
+      }
+      setActiveHomeSection(null);
+    };
+
+    updateScrollNav();
+    window.addEventListener("scroll", updateScrollNav, { passive: true });
+    return () => window.removeEventListener("scroll", updateScrollNav);
+  }, [route]);
+
+  // Fast, reduced-motion-safe scroll reveals (modeled cleanly without dimmed lag)
+  useEffect(() => {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>("[data-reveal]"));
+    if (nodes.length === 0) return;
+
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduceMotion || typeof IntersectionObserver === "undefined") {
+      document.documentElement.classList.remove("fa-motion");
+      for (const node of nodes) node.classList.add("is-visible");
+      return;
+    }
+
+    document.documentElement.classList.add("fa-motion");
+
+    const revealInView = () => {
+      const cutoff = window.innerHeight * 0.96;
+      for (const node of nodes) {
+        if (node.classList.contains("is-visible")) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.top <= cutoff) {
+          node.classList.add("is-visible");
+        }
+      }
+    };
+
+    revealInView();
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("is-visible");
+            observer.unobserve(entry.target);
+          }
+        }
+      },
+      { threshold: 0.06, rootMargin: "0px 0px -32px 0px" }
+    );
+
+    for (const node of nodes) {
+      if (!node.classList.contains("is-visible")) {
+        observer.observe(node);
+      }
+    }
+
+    window.addEventListener("scroll", revealInView, { passive: true });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", revealInView);
+    };
+  }, [route]);
 
   useEffect(() => {
     document.body.style.overflow = menuOpen || legalOpen ? "hidden" : "";
@@ -604,7 +715,11 @@ export default function App() {
 
   return (
     <div className={inFlow ? "site-shell site-shell--flow" : "site-shell site-shell--tabs"}>
-      <header className={route === "home" ? "site-header" : "site-header site-header--page"}>
+      <header
+        className={`${route === "home" ? "site-header" : "site-header site-header--page"}${
+          headerScrolled ? " is-scrolled" : ""
+        }`}
+      >
         {route !== "home" && (
           <button type="button" className="appbar-back" aria-label="Back" onClick={appBack}>
             <Icon name="back" size={22} />
@@ -617,12 +732,15 @@ export default function App() {
 
         <nav className="nav-desktop" aria-label="Main navigation">
           {NAV.map((item) => {
-            const isActive = !item.section && route === item.route;
+            const isActive = item.section
+              ? route === "home" && activeHomeSection === item.section
+              : route === item.route;
             return (
               <button
                 type="button"
                 key={item.label}
                 onClick={() => openNav(item)}
+                aria-current={isActive ? (item.section ? "true" : "page") : undefined}
                 className={`fa-btn fa-btn--small nav-button${isActive ? " is-active" : ""}`}
               >
                 {item.label}
@@ -729,16 +847,18 @@ export default function App() {
         </div>
       )}
 
-      {route === "home" && <Home book={book} go={go} />}
-      {route === "book" && <Booking booking={booking} update={update} step={step} setStep={setStep} go={go} />}
-      {route === "payment" && <Payment booking={booking} update={update} setStep={setStep} go={go} />}
-      {route === "success" && <Success booking={booking} go={go} />}
-      {route === "dashboard" && <Dashboard booking={booking} go={go} />}
-      {route === "directory" && <Directory go={go} />}
-      {route === "contact" && <Contact go={go} />}
-      {route === "admin" && <Admin go={go} book={book} />}
-      {route === "measure" && <Measure go={go} book={book} />}
-      {route === "deficit" && <DeficitTest go={go} book={book} />}
+      <div key={route} className="fa-route-view">
+        {route === "home" && <Home book={book} go={go} />}
+        {route === "book" && <Booking booking={booking} update={update} step={step} setStep={setStep} go={go} />}
+        {route === "payment" && <Payment booking={booking} update={update} setStep={setStep} go={go} />}
+        {route === "success" && <Success booking={booking} go={go} />}
+        {route === "dashboard" && <Dashboard booking={booking} go={go} />}
+        {route === "directory" && <Directory go={go} />}
+        {route === "contact" && <Contact go={go} />}
+        {route === "admin" && <Admin go={go} book={book} />}
+        {route === "measure" && <Measure go={go} book={book} />}
+        {route === "deficit" && <DeficitTest go={go} book={book} />}
+      </div>
 
       <footer className="site-footer">
         <div className="footer-brand">
