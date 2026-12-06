@@ -3324,6 +3324,184 @@ main section[id] {
   display: block;
 }
 
+/* Factual 4-Box Studio Facts Strip under Hero */
+.thp-stats-grid {
+  max-width: 60rem;
+  margin: 1.5rem auto 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+.thp-stat-card {
+  padding: 1.15rem 1.25rem;
+  border: 1px solid var(--fa-border);
+  border-radius: var(--corner-md);
+  background: var(--fa-surface);
+  display: grid;
+  gap: 0.25rem;
+}
+
+.thp-stat-card strong {
+  color: var(--fa-green);
+  font-family: var(--fa-display);
+  font-size: clamp(1.15rem, 1.8vw, 1.45rem);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.thp-stat-card span {
+  color: var(--fa-text-secondary);
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+/* 3-Column System Visual Split (Left benefits · Center court photo · Right benefits) */
+.thp-why-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.05fr 1fr;
+  gap: 1.25rem;
+  align-items: stretch;
+}
+
+.thp-why-col {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.thp-why-col .feature-card {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.thp-why-photo {
+  margin: 0;
+  border: 1px solid var(--fa-border-strong);
+  border-radius: var(--fa-radius-card);
+  overflow: hidden;
+  background: var(--fa-surface);
+  display: flex;
+  flex-direction: column;
+}
+
+.thp-why-photo img {
+  width: 100%;
+  height: 100%;
+  min-height: 20rem;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+.thp-why-photo figcaption {
+  padding: 0.8rem 1rem;
+  border-top: 1px solid var(--fa-border);
+  color: var(--fa-text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  text-align: center;
+}
+
+.thp-why-actions {
+  margin-top: 1.75rem;
+  display: flex;
+  justify-content: center;
+}
+
+/* Flagship Highlighted Program Card */
+.thp-program-card--featured {
+  border-color: var(--fa-green);
+  background: linear-gradient(180deg, rgba(34, 197, 94, 0.14) 0%, var(--fa-surface) 72%);
+}
+
+.thp-program-card--featured:hover {
+  border-color: var(--fa-green);
+}
+
+.thp-featured-badge {
+  align-self: flex-start;
+  padding: 0.25rem 0.65rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.16);
+  color: var(--fa-green);
+  font-family: var(--fa-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* 2-Column Sticky FAQ Intro + Question Accordion */
+.thp-faq-split {
+  display: grid;
+  grid-template-columns: 0.85fr 1.15fr;
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+  align-items: start;
+}
+
+.thp-faq-intro {
+  position: sticky;
+  top: calc(var(--fa-header-height) + 1.5rem);
+  padding: 1.5rem;
+  border: 1px solid var(--fa-border);
+  border-radius: var(--fa-radius-card);
+  background: var(--fa-surface);
+  display: grid;
+  gap: 0.9rem;
+}
+
+.thp-faq-intro .section-title {
+  margin: 0;
+}
+
+.thp-faq-intro p {
+  margin: 0;
+  color: var(--fa-text-secondary);
+  font-size: 0.94rem;
+  line-height: 1.6;
+}
+
+.thp-faq-intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 0.35rem;
+}
+
+/* Final Bottom Conversion Banner */
+.thp-final-cta {
+  padding: clamp(2rem, 4vw, 3rem);
+  border: 1px solid var(--fa-border-strong);
+  border-radius: var(--fa-radius-card);
+  background: linear-gradient(125deg, rgba(34, 197, 94, 0.14) 0%, var(--fa-surface) 58%, var(--fa-black) 100%);
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 1rem;
+}
+
+.thp-final-cta .section-title {
+  max-width: 34rem;
+  margin: 0;
+}
+
+.thp-final-cta .section-copy {
+  max-width: 36rem;
+  margin: 0;
+}
+
+.thp-final-cta__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-top: 0.4rem;
+}
+
 .thp-faq-list {
   border-top: 1px solid var(--fa-border);
 }
@@ -3368,8 +3546,27 @@ main section[id] {
 
 @media (max-width: 70rem) {
   .thp-deficit-callout,
+  .thp-why-grid,
+  .thp-faq-split,
   .deficit-grid {
     grid-template-columns: 1fr;
+  }
+
+  .thp-why-photo {
+    order: -1;
+  }
+
+  .thp-why-photo img {
+    min-height: 0;
+    height: clamp(16rem, 34vw, 22rem);
+  }
+
+  .thp-faq-intro {
+    position: static;
+  }
+
+  .thp-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .coach-grid,
@@ -3388,6 +3585,10 @@ main section[id] {
   .thp-hero-actions {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .thp-program-card--featured {
+    order: -1;
   }
 
   .hero-trust-row,

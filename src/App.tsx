@@ -60,6 +60,13 @@ const SYSTEM_COMPONENTS: [string, string][] = [
   ],
 ];
 
+const STUDIO_HIGHLIGHTS: readonly [string, string][] = [
+  ["3 Coaches", "Flight, Ralph & Chen on deck"],
+  ["1 to 2 Max", "Athletes per in-person court slot"],
+  ["Mon to Sat", "8:00 AM–8:00 PM · N. Caloocan"],
+  ["₱0 Extra Fee", "QR Ph, GCash, Maya & PH transfers"],
+];
+
 function scrollToId(id: string) {
   document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
 }
@@ -150,9 +157,18 @@ function Home({
             FA Zone Court Facility · Thunderbird, North Caloocan · Open Mon-Sat, 8:00 AM - 8:00 PM
           </figcaption>
         </figure>
+
+        <div className="thp-stats-grid" aria-label="Facility overview">
+          {STUDIO_HIGHLIGHTS.map(([value, detail]) => (
+            <div className="thp-stat-card" key={value}>
+              <strong>{value}</strong>
+              <span>{detail}</span>
+            </div>
+          ))}
+        </div>
       </section>
 
-      {/* Section 2: System */}
+      {/* Section 2: System (3-column layout adapted from REVAMP Fitness) */}
       <section id="system" className="section thp-section">
         <div className="section-heading">
           <h2 className="section-title">The system we use</h2>
@@ -160,13 +176,43 @@ function Home({
             Four components built for basketball hoopers and volleyball spikers chasing higher reach.
           </p>
         </div>
-        <div className="feature-grid">
-          {SYSTEM_COMPONENTS.map(([title, text]) => (
-            <div className="feature-card" key={title}>
-              <h3 className="card-title">{title}</h3>
-              <p>{text}</p>
-            </div>
-          ))}
+        <div className="thp-why-grid">
+          <div className="thp-why-col">
+            {SYSTEM_COMPONENTS.slice(0, 2).map(([title, text]) => (
+              <div className="feature-card" key={title}>
+                <h3 className="card-title">{title}</h3>
+                <p>{text}</p>
+              </div>
+            ))}
+          </div>
+
+          <figure className="thp-why-photo">
+            <img
+              src="/assets/photos/basketball-training.jpg"
+              alt="Athlete performing court footwork and takeoff drills inside indoor court"
+            />
+            <figcaption>
+              Approach mechanics, force output, and tendon tracking working together.
+            </figcaption>
+          </figure>
+
+          <div className="thp-why-col">
+            {SYSTEM_COMPONENTS.slice(2, 4).map(([title, text]) => (
+              <div className="feature-card" key={title}>
+                <h3 className="card-title">{title}</h3>
+                <p>{text}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="thp-why-actions">
+          <button
+            type="button"
+            onClick={() => book("assessment", "flight")}
+            className="fa-btn fa-btn--primary"
+          >
+            Start with Assessment ({peso(500)})
+          </button>
         </div>
       </section>
 
@@ -203,7 +249,7 @@ function Home({
         </div>
       </section>
 
-      {/* Section 4: Programs & Pricing (No group session; player spotlight omitted for program focus) */}
+      {/* Section 4: Programs & Pricing (No group session; Assessment highlighted as starter offer) */}
       <section id="jump-training" className="section thp-section">
         <div className="section-heading">
           <h2 className="section-title">Programs and court sessions</h2>
@@ -212,28 +258,43 @@ function Home({
           </p>
         </div>
         <div className="program-grid">
-          {BOOKING_PROGRAMS.map((program) => (
-            <article className="program-card thp-program-card" key={program.id}>
-              <div className="thp-program-top">
-                <span className="thp-program-meta">{program.duration}</span>
-                <strong className="thp-program-price">{peso(program.price)}</strong>
-              </div>
-              <h3 className="card-title">{program.name}</h3>
-              <p className="thp-program-blurb">{program.blurb}</p>
-              <ul className="thp-program-list">
-                {program.deliverables.slice(0, 3).map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                onClick={() => book(program.id, program.defaultCoachId)}
-                className="fa-btn fa-btn--primary fa-btn--block"
+          {BOOKING_PROGRAMS.map((program) => {
+            const isFeatured = program.id === "assessment";
+            return (
+              <article
+                className={
+                  isFeatured
+                    ? "program-card thp-program-card thp-program-card--featured"
+                    : "program-card thp-program-card"
+                }
+                key={program.id}
               >
-                Select program
-              </button>
-            </article>
-          ))}
+                {isFeatured && <span className="thp-featured-badge">Recommended Start</span>}
+                <div className="thp-program-top">
+                  <span className="thp-program-meta">{program.duration}</span>
+                  <strong className="thp-program-price">{peso(program.price)}</strong>
+                </div>
+                <h3 className="card-title">{program.name}</h3>
+                <p className="thp-program-blurb">{program.blurb}</p>
+                <ul className="thp-program-list">
+                  {program.deliverables.slice(0, 3).map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={() => book(program.id, program.defaultCoachId)}
+                  className={
+                    isFeatured
+                      ? "fa-btn fa-btn--primary cta-button fa-btn--block"
+                      : "fa-btn fa-btn--primary fa-btn--block"
+                  }
+                >
+                  {isFeatured ? "Start with Assessment" : "Select program"}
+                </button>
+              </article>
+            );
+          })}
         </div>
       </section>
 
@@ -265,21 +326,61 @@ function Home({
         </div>
       </section>
 
-      {/* Section 6: FAQ */}
+      {/* Section 6: Sticky 2-Column FAQ */}
       <section id="faq" className="section thp-section thp-faq-section">
-        <div className="section-heading">
-          <h2 className="section-title">Still have questions?</h2>
+        <div className="thp-faq-split">
+          <aside className="thp-faq-intro">
+            <p className="eyebrow">Common questions</p>
+            <h2 className="section-title">Still have questions?</h2>
+            <p>
+              Ask Coach Flight Albiso, Coach Ralph Carillo, or Coach Chen Mendoza about jumper's knee safety, age waivers, court shoes, or scheduling in North Caloocan.
+            </p>
+            <div className="thp-faq-intro-actions">
+              <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => go("contact")}>
+                Message Coaches
+              </button>
+              <button
+                type="button"
+                className="fa-btn fa-btn--ghost fa-btn--small"
+                onClick={() => book("assessment", "flight")}
+              >
+                Book Assessment
+              </button>
+            </div>
+          </aside>
+
+          <div className="faq-list thp-faq-list">
+            {FAQS.map(([question, answer]) => (
+              <details key={question}>
+                <summary>
+                  <span>{question}</span>
+                  <i aria-hidden="true">+</i>
+                </summary>
+                <p>{answer}</p>
+              </details>
+            ))}
+          </div>
         </div>
-        <div className="faq-list thp-faq-list">
-          {FAQS.map(([question, answer]) => (
-            <details key={question}>
-              <summary>
-                <span>{question}</span>
-                <i aria-hidden="true">+</i>
-              </summary>
-              <p>{answer}</p>
-            </details>
-          ))}
+      </section>
+
+      {/* Section 7: Final Bottom Conversion Banner */}
+      <section id="ready-cta" className="section thp-section">
+        <div className="thp-final-cta">
+          <p className="eyebrow">Thunderbird, North Caloocan · 8-Week Portal</p>
+          <h2 className="section-title">
+            Start with a 60-minute assessment or unlock the 8-week program today.
+          </h2>
+          <p className="section-copy">
+            Reserve a verified court slot on Vertec or start the remote jump curriculum from home with ₱0 transfer fees.
+          </p>
+          <div className="thp-final-cta__actions">
+            <button type="button" className="fa-btn fa-btn--primary fa-btn--large cta-button" onClick={() => book()}>
+              Book Your Session
+            </button>
+            <button type="button" className="fa-btn fa-btn--ghost fa-btn--large" onClick={() => go("deficit")}>
+              Take the Deficit Test
+            </button>
+          </div>
         </div>
       </section>
     </main>
@@ -572,7 +673,7 @@ export default function App() {
               <strong>Minor Athletes (Under 18):</strong> Booking a session requires parent or legal guardian consent in the athlete intake form.
             </p>
             <p>
-              <strong>30-Day Guarantee &amp; Rescheduling:</strong> Complete your scheduled sessions and weekly jump logs. If tendon pain does not drop in 7 days or logged vertical height stalls by Week 4, FA Zone extends Athlete Portal access and adds a 1-on-1 mechanics audit at no fee. In-person court slots reschedule cleanly with 4 hours notice on Messenger.
+              <strong>30-Day Guarantee &amp; Rescheduling:</strong> Complete your scheduled sessions and weekly jump logs. If tendon pain does not drop in 7 days or logged vertical height stalls by Week 4, FA Zone extends Athlete Portal access and adds a 1-on-1 mechanics audit at no fee. In-person court slots reschedule without fee with 4 hours notice on Messenger.
             </p>
           </div>
         </div>
