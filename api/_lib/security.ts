@@ -346,8 +346,12 @@ export function validateBookingBody(body: Record<string, unknown>):
     return { ok: false, error: "Athletes under 18 require parent or guardian consent confirmation." };
   }
 
-  const sport = cleanText(body.sport, 80);
-  if (sport.length < 3) {
+  const isCourtRental = program.mode === "COURT_RENTAL";
+
+  let sport = cleanText(body.sport, 80);
+  if (isCourtRental) {
+    sport = sport || program.name;
+  } else if (sport.length < 3) {
     return { ok: false, error: "Select a primary sport and position." };
   }
 
@@ -362,22 +366,31 @@ export function validateBookingBody(body: Record<string, unknown>):
     return { ok: false, error: "Enter a valid email address for your booking ticket." };
   }
 
-  const heightCm = parseStrictNumber(body.heightCm, 120, 230);
-  if (heightCm === null) {
-    return { ok: false, error: "Enter height in cm between 120 and 230." };
+  let heightCm = 0;
+  let weightKg = 0;
+  let standingReachCm = 0;
+  let currentVerticalIn = 0;
+  let rimStatus = "Court Rental";
+  let takeoffStyle = "Facility Reservation";
+
+  if (!isCourtRental) {
+    const parsedHeight = parseStrictNumber(body.heightCm, 120, 230);
+    if (parsedHeight === null) {
+      return { ok: false, error: "Enter height in cm between 120 and 230." };
+    }
+    const parsedWeight = parseStrictNumber(body.weightKg, 35, 180);
+    if (parsedWeight === null) {
+      return { ok: false, error: "Enter weight in kg between 35 and 180." };
+    }
+    heightCm = parsedHeight;
+    weightKg = parsedWeight;
+    const standingReachParsed = parseStrictNumber(body.standingReachCm, 130, 310);
+    standingReachCm = standingReachParsed ?? Math.round(heightCm * 1.31);
+    currentVerticalIn = parseStrictNumber(body.currentVerticalIn, 6, 55) ?? 0;
+    rimStatus = cleanText(body.rimStatus, 80) || "Below backboard / net";
+    takeoffStyle = cleanText(body.takeoffStyle, 50) || "Two-Foot Jumper";
   }
 
-  const weightKg = parseStrictNumber(body.weightKg, 35, 180);
-  if (weightKg === null) {
-    return { ok: false, error: "Enter weight in kg between 35 and 180." };
-  }
-
-  const standingReachParsed = parseStrictNumber(body.standingReachCm, 130, 310);
-  const standingReachCm = standingReachParsed ?? Math.round(heightCm * 1.31);
-  const currentVerticalIn = parseStrictNumber(body.currentVerticalIn, 6, 55) ?? 0;
-
-  const rimStatus = cleanText(body.rimStatus, 80) || "Below backboard / net";
-  const takeoffStyle = cleanText(body.takeoffStyle, 50) || "Two-Foot Jumper";
   const sourceChannel = pickEnum(body.sourceChannel, VALID_SOURCE_CHANNELS) ?? "web";
   const socialHandle = cleanText(body.socialHandle, 60);
   const injuryNotes = cleanText(body.injuryNotes, 300);

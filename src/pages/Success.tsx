@@ -6,6 +6,7 @@ import {
   DEFAULT_SOURCE_CHANNEL,
   type BookingState,
   getProgram,
+  isCourtRentalMode,
   longDate,
   PAY_METHODS,
   peso,
@@ -66,6 +67,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
 
   const paidOnSite = displayStatus === "CASH_HOLD";
   const isConfirmed = displayStatus === "PAID_CONFIRMED" || displayStatus === "CHECKED_IN";
+  const isCourtRental = isCourtRentalMode(displayProgram.mode);
   const assignedCoach = getCoachById(displayCoachId || displayProgram.defaultCoachId);
   const sourceChannel = SOURCE_CHANNELS.find((c) => c.id === displaySourceId) ?? DEFAULT_SOURCE_CHANNEL;
   const payMethod = PAY_METHODS.find((m) => m.id === displayMethodId) ?? DEFAULT_PAY_METHOD;
@@ -112,10 +114,10 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
         </h1>
         <p className="flow-sub">
           {paidOnSite
-            ? `Your North Caloocan slot with ${assignedCoach.name} is held. Pay at the front desk 15 minutes before start.`
+            ? `Your North Caloocan slot${isCourtRental ? "" : ` with ${assignedCoach.name}`} is held. Pay at the front desk 15 minutes before start.`
             : isConfirmed
-              ? `Payment verified. Your session with ${assignedCoach.name} and your Athlete Portal access are active.`
-              : `We saved your booking and reference number (${displayPaymentRef}). Message your receipt screenshot on Messenger to speed up verification.`}
+              ? `Payment verified. Your ${isCourtRental ? "Thunderbird court rental" : `session with ${assignedCoach.name} and Athlete Portal access`} ${isCourtRental ? "is" : "are"} active.`
+              : `We saved your reservation and reference number (${displayPaymentRef}). Message your receipt screenshot on Messenger to speed up verification.`}
         </p>
 
         <div className="ticket" style={{ border: "1px solid var(--fa-border)" }}>
@@ -130,7 +132,11 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
             }}
           >
             <div style={{ display: "grid", gap: "0.35rem" }}>
-              <span>FA Zone booking code (save this to unlock your Athlete Portal)</span>
+              <span>
+                {isCourtRental
+                  ? "FA Zone court pass code (present at Thunderbird gate)"
+                  : "FA Zone booking code (save this to unlock your Athlete Portal)"}
+              </span>
               <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
                 <strong style={{ fontFamily: "var(--fa-mono)", fontVariantNumeric: "tabular-nums" }}>
                   {displayBookingNumber}
@@ -173,7 +179,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
               </dd>
             </div>
             <div>
-              <dt>Program</dt>
+              <dt>{isCourtRental ? "Court rental" : "Program"}</dt>
               <dd>
                 {displayProgram.name}
                 <br />
@@ -181,11 +187,11 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
               </dd>
             </div>
             <div>
-              <dt>Assigned coach</dt>
+              <dt>{isCourtRental ? "Facility court" : "Assigned coach"}</dt>
               <dd>
-                <strong>{assignedCoach.name}</strong>
+                <strong>{isCourtRental ? "Thunderbird Multi-Sport Court" : assignedCoach.name}</strong>
                 <br />
-                <small>{assignedCoach.role}</small>
+                <small>{isCourtRental ? "Exclusive hour locked on schedule" : assignedCoach.role}</small>
               </dd>
             </div>
             <div>
@@ -199,12 +205,12 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
               </dd>
             </div>
             <div>
-              <dt>Athlete profile</dt>
+              <dt>{isCourtRental ? "Lead renter" : "Athlete profile"}</dt>
               <dd>
                 {displayAthleteName}, Age {displayAge}
                 <br />
                 <small>
-                  {displaySport} · {displayTakeoff}
+                  {isCourtRental ? displayProgram.duration : `${displaySport} · ${displayTakeoff}`}
                 </small>
               </dd>
             </div>
@@ -235,7 +241,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
             </a>
           )}
           <button type="button" className="fa-btn fa-btn--primary" onClick={() => go("dashboard")}>
-            Open Athlete Portal
+            {isCourtRental ? "Open Court Pass & Portal" : "Open Athlete Portal"}
           </button>
           <button type="button" className="fa-btn fa-btn--ghost" onClick={() => go("home")}>
             Return home

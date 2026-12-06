@@ -2,11 +2,14 @@ import { useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
 import { COACHES, type CoachId, getCoachById } from "../config";
 import {
+  BOOKING_PROGRAMS,
   DIGITAL_SLOT_LABEL,
+  isCourtRentalMode,
   peso,
   type ProgramId,
   SOURCE_CHANNELS,
   type SourceChannelId,
+  TIME_SLOTS,
   toCm,
 } from "../data";
 import {
@@ -76,9 +79,18 @@ export default function Admin({
   const [loggingIn, setLoggingIn] = useState(false);
 
   const [adminTab, setAdminTab] = useState<AdminTab>("bookings");
+  const [categoryFilter, setCategoryFilter] = useState<"ALL" | "COACHING" | "DIGITAL" | "RENTAL">("ALL");
   const [sourceFilter, setSourceFilter] = useState<"ALL" | SourceChannelId>("ALL");
   const [coachFilter, setCoachFilter] = useState<"ALL" | CoachId>("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | BookingRecordStatus>("ALL");
+  const [scheduleDate, setScheduleDate] = useState(() =>
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Manila",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date())
+  );
 
   const [selectedBookingNo, setSelectedBookingNo] = useState("");
   const [loggerCoachId, setLoggerCoachId] = useState<CoachId>("flight");
@@ -96,7 +108,9 @@ export default function Admin({
       .then((res) => {
         if (!cancelled && res.authenticated) {
           setSnapshot(res);
-          const first = res.bookings[0];
+          const first = res.bookings.find(
+            (b) => !isCourtRentalMode(BOOKING_PROGRAMS.find((p) => p.id === b.programId)?.mode)
+          );
           if (first) {
             setSelectedBookingNo(first.bookingNumber);
             setLoggerCoachId(first.coachId);
@@ -123,7 +137,9 @@ export default function Admin({
       const res = await adminPostAction({ action: "login", password: passwordInput });
       setSnapshot(res);
       setPasswordInput("");
-      const first = res.bookings[0];
+      const first = res.bookings.find(
+        (b) => !isCourtRentalMode(BOOKING_PROGRAMS.find((p) => p.id === b.programId)?.mode)
+      );
       if (first) {
         setSelectedBookingNo(first.bookingNumber);
         setLoggerCoachId(first.coachId);
@@ -198,10 +214,19 @@ export default function Admin({
   const openInquiriesCount = inquiries.filter((i) => !i.resolved).length;
 
   const filteredBookings = bookings.filter((b) => {
+    const prog = BOOKING_PROGRAMS.find((p) => p.id === b.programId);
+    if (categoryFilter === "COACHING" && (prog?.mode === "DIGITAL_PROGRAM" || prog?.mode === "COURT_RENTAL")) return false;
+    if (categoryFilter === "DIGITAL" && prog?.mode !== "DIGITAL_PROGRAM") return false;
+    if (categoryFilter === "RENTAL" && prog?.mode !== "COURT_RENTAL") return false;
     if (sourceFilter !== "ALL" && b.sourceChannel !== sourceFilter) return false;
     if (coachFilter !== "ALL" && b.coachId !== coachFilter) return false;
     if (statusFilter !== "ALL" && b.status !== statusFilter) return false;
     return true;
+  });
+
+  const athleteOnlyBookings = bookings.filter((b) => {
+    const prog = BOOKING_PROGRAMS.find((p) => p.id === b.programId);
+    return prog?.mode !== "COURT_RENTAL";
   });
 
   const runAdminMutation = async (payload: Record<string, unknown>) => {
@@ -370,10 +395,112 @@ export default function Admin({
         })}
       </div>
 
+      {/* DAILY COURT CALENDAR LOCK STRIP */}
+      <section className="dcard" aria-label="Facility court hourly schedule" style={{ border: "1px solid var(--fa-border)", marginBottom: "1.5rem" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", marginBottom: "0.9rem" }}>
+          <div>
+            <p className="card-kicker" style={{ marginBottom: "0.15rem" }}>Thunderbird shared court slab</p>
+            <strong style={{ fontSize: "1.02rem" }}>Hourly coaching vs. court rental lock</strong>
+          </div>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", fontSize: "0.84rem" }}>
+            <span className="muted">Date:</span>
+            <input
+              type="date"
+              value={scheduleDate}
+              onChange={(e) => setScheduleDate(e.target.value)}
+              style={{
+                background: "var(--fa-black)",
+                color: "var(--fa-white)",
+                border: "1px solid var(--fa-border)",
+                borderRadius: "var(--corner-sm)",
+                padding: "0.3rem 0.6rem",
+                fontFamily: "var(--fa-mono)",
+                fontSize: "0.82rem",
+              }}
+            />
+          </label>
+        </div>
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr))",
+            gap: "0.55rem",
+          }}
+        >
+          {TIME_SLOTS.map((slot) => {
+            const slotBookings = bookings.filter(
+              (b) => b.date === scheduleDate && b.time === slot && b.status !== "CANCELLED"
+            );
+            const rentalBooking = slotBookings.find((b) => isCourtRentalMode(BOOKING_PROGRAMS.find((p) => p.id === b.programId)?.mode));
+            const firstBooking = slotBookings[0];
+            const isOccupied = slotBookings.length > 0;
+            return (
+              <div
+                key={slot}
+                style={{
+                  padding: "0.65rem 0.75rem",
+                  borderRadius: "var(--corner-sm)",
+                  border: rentalBooking
+                    ? "1px solid #f59e0b"
+                    : isOccupied
+                      ? "1px solid var(--fa-green)"
+                      : "1px solid var(--fa-border)",
+                  background: isOccupied ? "var(--fa-surface-raised)" : "var(--fa-black)",
+                  display: "grid",
+                  gap: "0.2rem",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <strong style={{ fontFamily: "var(--fa-mono)", fontSize: "0.82rem" }}>{slot}</strong>
+                  <span
+                    style={{
+                      fontSize: "0.68rem",
+                      fontWeight: 700,
+                      color: rentalBooking ? "#f59e0b" : isOccupied ? "var(--fa-green)" : "var(--fa-text-muted)",
+                    }}
+                  >
+                    {rentalBooking ? "RENTAL" : isOccupied ? "COACHING" : "OPEN"}
+                  </span>
+                </div>
+                <span className="muted" style={{ fontSize: "0.72rem", lineHeight: 1.3 }}>
+                  {rentalBooking
+                    ? `${rentalBooking.programName} · ${rentalBooking.athleteName}`
+                    : firstBooking
+                      ? `${firstBooking.programName} (${slotBookings.length})`
+                      : "Available"}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* TAB 1: BOOKINGS QUEUE */}
       {adminTab === "bookings" && (
         <section className="dcard" aria-label="Booking Queue" style={{ border: "1px solid var(--fa-border)" }}>
           <div style={{ display: "grid", gap: "0.75rem", paddingBottom: "1rem", borderBottom: "1px solid var(--fa-border)" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
+              <span className="muted" style={{ fontSize: "0.78rem", minWidth: "5rem" }}>Type:</span>
+              {(
+                [
+                  { id: "ALL", label: "All Bookings" },
+                  { id: "COACHING", label: "1-on-1 & Clinics" },
+                  { id: "DIGITAL", label: "8-Week Digital" },
+                  { id: "RENTAL", label: "Court Rentals" },
+                ] as const
+              ).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`fa-btn fa-btn--small ${categoryFilter === cat.id ? "fa-btn--primary" : "fa-btn--ghost"}`}
+                  onClick={() => setCategoryFilter(cat.id)}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
               <span className="muted" style={{ fontSize: "0.78rem", minWidth: "5rem" }}>Source:</span>
               <button
@@ -440,6 +567,9 @@ export default function Admin({
               filteredBookings.map((b) => {
                 const coach = getCoachById(b.coachId);
                 const isDigitalBooking = b.time === DIGITAL_SLOT_LABEL;
+                const isRentalBooking = isCourtRentalMode(
+                  BOOKING_PROGRAMS.find((p) => p.id === b.programId)?.mode
+                );
                 return (
                   <article
                     key={b.id}
@@ -479,15 +609,26 @@ export default function Admin({
                         <div className="muted" style={{ fontSize: "0.76rem" }}>{b.phone} · {b.email}</div>
                       </div>
                       <div>
-                        <strong style={{ fontFamily: "var(--fa-mono)", display: "block" }}>
-                          {b.heightCm} cm · Reach {b.standingReachCm} cm
-                        </strong>
-                        <span className="muted">{b.takeoffStyle} · {b.rimStatus}</span>
+                        {isRentalBooking ? (
+                          <>
+                            <strong style={{ display: "block", color: "#f59e0b" }}>Court Rental Slot Lock</strong>
+                            <span className="muted">{b.injuryNotes || "Standard facility rental"}</span>
+                          </>
+                        ) : (
+                          <>
+                            <strong style={{ fontFamily: "var(--fa-mono)", display: "block" }}>
+                              {b.heightCm} cm · Reach {b.standingReachCm} cm
+                            </strong>
+                            <span className="muted">{b.takeoffStyle} · {b.rimStatus}</span>
+                          </>
+                        )}
                       </div>
                       <div>
                         <strong style={{ display: "block" }}>{b.programName}</strong>
                         <span className="muted">
-                          {isDigitalBooking ? DIGITAL_SLOT_LABEL : `${b.date} · ${b.time}`} · {coach.name}
+                          {isDigitalBooking
+                            ? DIGITAL_SLOT_LABEL
+                            : `${b.date} · ${b.time}${isRentalBooking ? "" : ` · ${coach.name}`}`}
                         </span>
                       </div>
                       <div>
@@ -540,14 +681,14 @@ export default function Admin({
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 20rem), 1fr))", gap: "1.25rem", alignItems: "start" }}>
           <section className="dcard" style={{ border: "1px solid var(--fa-border)" }}>
             <h2 className="dcard-title" style={{ marginBottom: "0.75rem" }}>Log Vertec jump test</h2>
-            {bookings.length === 0 ? (
+            {athleteOnlyBookings.length === 0 ? (
               <p className="muted">No active athlete bookings to log against yet.</p>
             ) : (
               <form onSubmit={handleLogVertSubmit} style={{ display: "grid", gap: "0.85rem" }}>
                 <div className="field">
                   <label htmlFor="admin-booking-select">Athlete booking</label>
                   <select id="admin-booking-select" value={selectedBookingNo} onChange={(e) => handleSelectLoggerBooking(e.target.value)}>
-                    {bookings.map((b) => (
+                    {athleteOnlyBookings.map((b) => (
                       <option key={b.bookingNumber} value={b.bookingNumber}>
                         {b.athleteName} ({b.bookingNumber})
                       </option>

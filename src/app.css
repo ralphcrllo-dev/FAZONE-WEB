@@ -3063,6 +3063,28 @@ main section[id] {
   margin-top: auto;
 }
 
+.thp-court-rentals {
+  margin-top: 2.5rem;
+  padding-top: 2.25rem;
+  border-top: 1px solid var(--fa-border);
+  display: grid;
+  gap: 1.25rem;
+}
+
+.thp-court-rentals__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 0.75rem 2rem;
+}
+
+.thp-court-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
 .thp-deficit-callout {
   padding: clamp(1.75rem, 3.5vw, 2.5rem);
   border: 1px solid var(--fa-border);
@@ -3589,6 +3611,10 @@ main section[id] {
 
   .thp-program-card--featured {
     order: -1;
+  }
+
+  .thp-court-grid {
+    grid-template-columns: 1fr;
   }
 
   .hero-trust-row,

@@ -9,6 +9,7 @@ import {
   getAssignedCoachName,
   getFees,
   getProgram,
+  isCourtRentalMode,
   longDate,
   PAY_METHODS,
   type PayMethodId,
@@ -48,6 +49,7 @@ export default function Payment({
 
   const program = getProgram(booking.programId);
   const isDigitalOnly = program?.mode === "DIGITAL_PROGRAM";
+  const isCourtRental = isCourtRentalMode(program?.mode);
 
   // Available payment methods: disallow cash holds on Digital-only programs
   const availableMethods = PAY_METHODS.filter((m) => !(isDigitalOnly && m.id === "cash"));
@@ -68,23 +70,22 @@ export default function Payment({
     }
   }, [booking.method, isDigitalOnly, update]);
 
-  // Require completed booking & athlete profile before checkout (blocks direct URL bypass)
+  // Require completed booking & profile before checkout (blocks direct URL bypass)
   const hasCompleteAthlete =
     booking.athlete.fullName.trim().length >= 2 &&
     booking.athlete.email.trim().length >= 5 &&
     booking.athlete.phone.trim().length >= 7 &&
-    booking.athlete.height.trim().length > 0 &&
-    booking.athlete.weight.trim().length > 0;
+    (isCourtRental || (booking.athlete.height.trim().length > 0 && booking.athlete.weight.trim().length > 0));
 
   if (!program || !booking.date || !booking.time || !hasCompleteAthlete) {
     return (
       <div className="flow">
         <div className="flow-inner empty-state">
           <h1 className="flow-title" style={{ textTransform: "none", letterSpacing: "-0.025em" }}>
-            Complete your athlete intake first
+            Complete your reservation details first
           </h1>
           <p className="flow-sub">
-            Select your program, coach, and athlete details before proceeding to checkout.
+            Select your program or court rental and enter contact details before proceeding to checkout.
           </p>
           <button
             type="button"
@@ -121,21 +122,25 @@ export default function Payment({
         programId: program.id,
         date: booking.date,
         time: booking.time,
-        coachId: booking.athlete.coachId || program.defaultCoachId,
+        coachId: isCourtRental ? program.defaultCoachId : booking.athlete.coachId || program.defaultCoachId,
         method: method.id,
         paymentReference: isCash ? "CASH_HOLD_FRONT_DESK" : booking.paymentReference.trim(),
         fullName: booking.athlete.fullName.trim(),
         age: Number(booking.athlete.age),
         guardianConsent: booking.athlete.guardianConsent,
-        sport: booking.athlete.sport,
+        sport: isCourtRental ? program.name : booking.athlete.sport,
         phone: booking.athlete.phone.trim(),
         email: booking.athlete.email.trim(),
-        heightCm: Number(booking.athlete.height),
-        weightKg: Number(booking.athlete.weight),
-        standingReachCm: booking.athlete.standingReach ? Number(booking.athlete.standingReach) : Math.round(Number(booking.athlete.height) * 1.31),
-        currentVerticalIn: booking.athlete.currentVertical ? Number(booking.athlete.currentVertical) : 0,
-        rimStatus: booking.athlete.rimStatus,
-        takeoffStyle: booking.athlete.takeoffStyle,
+        heightCm: isCourtRental ? 0 : Number(booking.athlete.height),
+        weightKg: isCourtRental ? 0 : Number(booking.athlete.weight),
+        standingReachCm: isCourtRental
+          ? 0
+          : booking.athlete.standingReach
+            ? Number(booking.athlete.standingReach)
+            : Math.round(Number(booking.athlete.height) * 1.31),
+        currentVerticalIn: isCourtRental ? 0 : booking.athlete.currentVertical ? Number(booking.athlete.currentVertical) : 0,
+        rimStatus: isCourtRental ? "Court Rental" : booking.athlete.rimStatus,
+        takeoffStyle: isCourtRental ? "Facility Reservation" : booking.athlete.takeoffStyle,
         sourceChannel: booking.athlete.sourceChannel,
         socialHandle: booking.athlete.socialHandle,
         injuryNotes: booking.athlete.injuryNotes,
@@ -399,12 +404,12 @@ export default function Payment({
             </h2>
             <dl style={{ fontVariantNumeric: "tabular-nums" }}>
               <div>
-                <dt>Program</dt>
+                <dt>{isCourtRental ? "Court rental" : "Program"}</dt>
                 <dd>{program.name}</dd>
               </div>
               <div>
-                <dt>Assigned coach</dt>
-                <dd>{coachName}</dd>
+                <dt>{isCourtRental ? "Facility court" : "Assigned coach"}</dt>
+                <dd>{isCourtRental ? "Thunderbird Slab · North Caloocan" : coachName}</dd>
               </div>
               <div>
                 <dt>Schedule</dt>
@@ -415,7 +420,7 @@ export default function Payment({
                 </dd>
               </div>
               <div>
-                <dt>Athlete</dt>
+                <dt>{isCourtRental ? "Lead renter" : "Athlete"}</dt>
                 <dd>
                   {booking.athlete.fullName} (Age {booking.athlete.age})
                   <br />

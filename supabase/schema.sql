@@ -7,7 +7,7 @@ create extension if not exists "pgcrypto";
 create table if not exists public.programs (
   id text primary key,
   name text not null,
-  mode text not null check (mode in ('FACILITY_SESSION', 'DIGITAL_PROGRAM', 'HYBRID_PASS')),
+  mode text not null check (mode in ('FACILITY_SESSION', 'DIGITAL_PROGRAM', 'HYBRID_PASS', 'COURT_RENTAL')),
   price_centavos integer not null,
   duration_label text not null,
   max_capacity integer not null default 2,
@@ -30,9 +30,9 @@ create table if not exists public.bookings (
   sport text not null,
   phone text not null,
   email text not null,
-  height_cm numeric(5,1) not null check (height_cm between 100 and 240),
-  weight_kg numeric(5,1) not null check (weight_kg between 25 and 200),
-  standing_reach_cm numeric(5,1) not null check (standing_reach_cm between 120 and 320),
+  height_cm numeric(5,1) not null default 0 check (height_cm = 0 or height_cm between 100 and 240),
+  weight_kg numeric(5,1) not null default 0 check (weight_kg = 0 or weight_kg between 25 and 200),
+  standing_reach_cm numeric(5,1) not null default 0 check (standing_reach_cm = 0 or standing_reach_cm between 120 and 320),
   baseline_vertical_in numeric(4,1) not null default 0,
   current_vertical_in numeric(4,1) not null default 0,
   rim_status text not null default '',
@@ -98,14 +98,16 @@ create table if not exists public.inquiries (
   created_at timestamptz not null default now()
 );
 
--- Seed FA Zone Programs (Group session removed)
+-- Seed FA Zone Programs & Court Rentals
 insert into public.programs (id, name, mode, price_centavos, duration_label, max_capacity, included_gym_credits, lead_coach, is_active)
 values
   ('assessment', 'Vertical Jump & Reach Assessment', 'FACILITY_SESSION', 50000, '60 min', 2, 1, 'flight', true),
   ('training', 'First-Dunk & Rim Attack Clinic', 'FACILITY_SESSION', 120000, '90 min', 2, 1, 'ralph', true),
   ('private', '1-on-1 Private Flight Coaching', 'FACILITY_SESSION', 200000, '60 min', 1, 1, 'chen', true),
   ('digital', '8-Week Built-In Digital Jump Program', 'DIGITAL_PROGRAM', 149900, '8 Weeks Self-Paced', 99, 0, 'ralph', true),
-  ('hybrid', '8-Week Hybrid Flight Pass', 'HYBRID_PASS', 349900, '8 Weeks + 4 Gym Sessions', 2, 4, 'flight', true)
+  ('hybrid', '8-Week Hybrid Flight Pass', 'HYBRID_PASS', 349900, '8 Weeks + 4 Gym Sessions', 2, 4, 'flight', true),
+  ('pickleball', 'Pickleball Court Rental', 'COURT_RENTAL', 30000, '60 min (Up to 4 Players)', 1, 0, 'flight', true),
+  ('halfcourt', 'Basketball Half-Court Rental', 'COURT_RENTAL', 50000, '60 min (Up to 8 Players)', 1, 0, 'ralph', true)
 on conflict (id) do update set
   name = excluded.name,
   mode = excluded.mode,

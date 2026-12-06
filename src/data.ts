@@ -3,6 +3,7 @@ import {
   computeCatalogFees,
   DIGITAL_SLOT_LABEL,
   findCatalogProgram,
+  isCourtRentalMode,
   TIME_SLOTS,
   type CoachId,
   type PainTrackId,
@@ -15,6 +16,7 @@ import { getCoachById } from "./config";
 
 export {
   DIGITAL_SLOT_LABEL,
+  isCourtRentalMode,
   TIME_SLOTS,
   type CoachId,
   type PainTrackId,
@@ -105,6 +107,28 @@ const PROGRAM_MARKETING: Record<
       "Priority Vertec re-tests and video form reviews",
     ],
   },
+  pickleball: {
+    blurb: "Private 60-minute Thunderbird court rental with regulation pickleball net included for up to 4 players.",
+    detail: "Court Rental · Max 4 Players",
+    benefit: "Exclusive 1-hour pickleball court slot",
+    image: "/assets/photos/fa-zone-pickleball.jpg",
+    deliverables: [
+      "Full hour private access to the Thunderbird pickleball court",
+      "Regulation net setup ready prior to check-in",
+      "Zero double-booking with jump coaching sessions",
+    ],
+  },
+  halfcourt: {
+    blurb: "Private 60-minute half-court basketball rental with 3.05 m (10 ft) hoop for shooting or 3v3 runs (up to 8 players).",
+    detail: "Court Rental · Max 8 Players",
+    benefit: "Exclusive 1-hour half-court basketball slot",
+    image: "/assets/photos/fa-zone-facility.jpg",
+    deliverables: [
+      "Full hour private access to the Thunderbird basketball half-court",
+      "Regulation 3.05 m (10 ft) rim and court lighting",
+      "Exclusive slot lock so coaching does not overlap your run",
+    ],
+  },
 };
 
 export const BOOKING_PROGRAMS: BookingProgram[] = CATALOG_PROGRAMS.map((cat) => {
@@ -121,6 +145,9 @@ export const BOOKING_PROGRAMS: BookingProgram[] = CATALOG_PROGRAMS.map((cat) => 
     ...mkt,
   };
 });
+
+export const TRAINING_PROGRAMS: BookingProgram[] = BOOKING_PROGRAMS.filter((p) => p.mode !== "COURT_RENTAL");
+export const COURT_RENTAL_PROGRAMS: BookingProgram[] = BOOKING_PROGRAMS.filter((p) => p.mode === "COURT_RENTAL");
 
 export const SPORTS = [
   "Basketball (Guard / Wing)",

@@ -6,6 +6,8 @@ import {
   DEFAULT_PAIN_TRACK,
   DEFAULT_PROGRAM_PHASE,
   fromISO,
+  getProgram,
+  isCourtRentalMode,
   JUMP_CURRICULUM,
   PAIN_TRACKS,
   PAY_METHODS,
@@ -332,6 +334,8 @@ export default function Dashboard({
   };
 
   const isUnlocked = Boolean(portalData);
+  const unlockedProgram = getProgram(portalData?.booking.programId ?? null);
+  const isRentalPass = isCourtRentalMode(unlockedProgram?.mode);
   const completedDrills = portalData ? portalData.booking.completedDrills : previewDrills;
   const morningPainScore = portalData ? portalData.booking.morningPainScore : previewPain;
   const activePainTrackId = portalData ? portalData.booking.activePainTrackId : previewTrack;
@@ -513,7 +517,7 @@ export default function Dashboard({
             }}
           >
             <p className="muted" style={{ fontSize: "0.86rem", lineHeight: 1.5 }}>
-              Booked a session or bought the 8-Week Program? Unlock your personal logs and video review with your ticket code and email (or mobile last 4 digits). Visitors can preview all 3 curriculum phases and tendon protocols below.
+              Booked a session, court rental, or the 8-Week Program? Unlock your personal pass and training logs with your ticket code and email (or mobile last 4 digits). Visitors can preview all 3 curriculum phases and tendon protocols below.
             </p>
             <div className="field-row">
               <div className="field">
@@ -548,6 +552,44 @@ export default function Dashboard({
               </button>
             </div>
           </form>
+        ) : isRentalPass && portalData ? (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 12rem), 1fr))",
+              gap: "0.75rem",
+            }}
+          >
+            <div style={{ padding: "0.9rem 1rem", borderRadius: "0.5rem", background: "var(--fa-black)", border: "1px solid var(--fa-border-strong)" }}>
+              <div style={{ fontSize: "0.78rem", color: "var(--fa-text-muted)" }}>Verified court rental</div>
+              <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--fa-green)", marginTop: "0.2rem" }}>
+                {portalData.booking.programName}
+              </div>
+              <div style={{ fontSize: "0.78rem", color: "var(--fa-text-secondary)", marginTop: "0.15rem" }}>
+                Ticket {portalData.booking.bookingNumber}
+              </div>
+            </div>
+
+            <div style={{ padding: "0.9rem 1rem", borderRadius: "0.5rem", background: "var(--fa-black)", border: "1px solid var(--fa-border)" }}>
+              <div style={{ fontSize: "0.78rem", color: "var(--fa-text-muted)" }}>Reserved schedule</div>
+              <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--fa-white)", fontFamily: "var(--fa-mono)", marginTop: "0.2rem" }}>
+                {fromISO(portalData.booking.date).toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" })}
+              </div>
+              <div style={{ fontSize: "0.78rem", color: "var(--fa-green)", marginTop: "0.15rem" }}>
+                {portalData.booking.time} · Exclusive Court Hour
+              </div>
+            </div>
+
+            <div style={{ padding: "0.9rem 1rem", borderRadius: "0.5rem", background: "var(--fa-black)", border: "1px solid var(--fa-border)" }}>
+              <div style={{ fontSize: "0.78rem", color: "var(--fa-text-muted)" }}>Payment status</div>
+              <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--fa-white)", fontFamily: "var(--fa-mono)", marginTop: "0.2rem" }}>
+                {portalData.booking.status}
+              </div>
+              <div style={{ fontSize: "0.78rem", color: "var(--fa-text-secondary)", marginTop: "0.15rem" }}>
+                {peso(portalData.booking.totalAmountPhp)} · {portalData.booking.paymentMethod.toUpperCase()}
+              </div>
+            </div>
+          </div>
         ) : (
           <div
             style={{

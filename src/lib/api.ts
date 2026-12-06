@@ -93,7 +93,7 @@ export interface InquiryRecord {
 export interface SlotAvailabilityResponse {
   closed: boolean;
   maxCapacity: number;
-  slots: Record<string, { booked: number; remaining: number }>;
+  slots: Record<string, { booked: number; remaining: number; blockedBy?: string }>;
 }
 
 export interface PortalDataResponse {

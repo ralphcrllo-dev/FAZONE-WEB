@@ -237,39 +237,81 @@ function mapSbBooking(r: SbBookingRow): BookingRecord {
 export async function getPublicSlotAvailability(
   dateIso: string,
   programId: ProgramId
-): Promise<{ maxCapacity: number; slots: Record<string, { booked: number; remaining: number }> }> {
+): Promise<{
+  maxCapacity: number;
+  slots: Record<string, { booked: number; remaining: number; blockedBy?: string }>;
+}> {
   const prog = findCatalogProgram(programId);
   const maxCapacity = prog?.maxCapacity ?? 2;
-  const counts: Record<string, number> = {};
-  for (const s of TIME_SLOTS) counts[s] = 0;
+  const activeBySlot: Record<string, { programId: ProgramId; mode: string }[]> = {};
+  for (const s of TIME_SLOTS) activeBySlot[s] = [];
 
   if (prog?.mode !== "DIGITAL_PROGRAM") {
+    const appendSlotRow = (slotTime: string, rowProgId: ProgramId) => {
+      if (!(slotTime in activeBySlot)) return;
+      const rowProg = findCatalogProgram(rowProgId);
+      if (!rowProg || rowProg.mode === "DIGITAL_PROGRAM") return;
+      activeBySlot[slotTime]?.push({ programId: rowProgId, mode: rowProg.mode });
+    };
+
     if (getSupabaseConfig()) {
       const qs = new URLSearchParams({
-        select: "slot_time",
-        program_id: `eq.${programId}`,
+        select: "slot_time,program_id",
         slot_date: `eq.${dateIso}`,
         status: "neq.CANCELLED",
       });
-      const rows = await sbFetch<{ slot_time: string }[]>(`bookings?${qs.toString()}`);
+      const rows = await sbFetch<{ slot_time: string; program_id: ProgramId }[]>(`bookings?${qs.toString()}`);
       for (const row of rows) {
-        if (row.slot_time in counts) {
-          counts[row.slot_time] = (counts[row.slot_time] ?? 0) + 1;
-        }
+        appendSlotRow(row.slot_time, row.program_id);
       }
     } else {
       for (const b of memBookings) {
-        if (b.programId === programId && b.date === dateIso && b.status !== "CANCELLED" && b.time in counts) {
-          counts[b.time] = (counts[b.time] ?? 0) + 1;
+        if (b.date === dateIso && b.status !== "CANCELLED") {
+          appendSlotRow(b.time, b.programId);
         }
       }
     }
   }
 
-  const slots: Record<string, { booked: number; remaining: number }> = {};
+  // Mutual exclusion on the physical Thunderbird court:
+  // 1. Any active COURT_RENTAL blocks all coaching AND other court rentals at that hour.
+  // 2. Any active coaching session blocks COURT_RENTAL (and blocks conflicting coaching programs).
+  const slots: Record<string, { booked: number; remaining: number; blockedBy?: string }> = {};
   for (const s of TIME_SLOTS) {
-    const booked = counts[s] ?? 0;
-    slots[s] = { booked, remaining: Math.max(0, maxCapacity - booked) };
+    const occupants = activeBySlot[s] ?? [];
+    if (prog?.mode === "DIGITAL_PROGRAM") {
+      slots[s] = { booked: 0, remaining: maxCapacity };
+      continue;
+    }
+
+    const hasCourtRental = occupants.some((o) => o.mode === "COURT_RENTAL");
+    if (hasCourtRental) {
+      slots[s] = { booked: maxCapacity, remaining: 0, blockedBy: "Court rental booked" };
+      continue;
+    }
+
+    if (prog?.mode === "COURT_RENTAL") {
+      if (occupants.length > 0) {
+        slots[s] = { booked: maxCapacity, remaining: 0, blockedBy: "Coaching in session" };
+      } else {
+        slots[s] = { booked: 0, remaining: 1 };
+      }
+      continue;
+    }
+
+    const hasDifferentProgram = occupants.some((o) => o.programId !== programId);
+    if (hasDifferentProgram) {
+      slots[s] = { booked: maxCapacity, remaining: 0, blockedBy: "Another court session booked" };
+      continue;
+    }
+
+    const sameBooked = occupants.length;
+    const remaining = Math.max(0, maxCapacity - sameBooked);
+    slots[s] = {
+      booked: sameBooked,
+      remaining,
+      ...(remaining === 0 ? { blockedBy: "Session full" } : {}),
+    };
   }
   return { maxCapacity, slots };
 }
@@ -286,7 +328,13 @@ export async function createBookingRecord(
     const avail = await getPublicSlotAvailability(input.date, input.programId);
     const slotInfo = avail.slots[input.time];
     if (!slotInfo || slotInfo.remaining <= 0) {
-      return { ok: false, status: 409, error: "Selected time slot is full. Pick another time slot." };
+      return {
+        ok: false,
+        status: 409,
+        error: slotInfo?.blockedBy
+          ? `Slot unavailable (${slotInfo.blockedBy}). Pick another hour.`
+          : "Selected time slot is full. Pick another time slot.",
+      };
     }
   }
 

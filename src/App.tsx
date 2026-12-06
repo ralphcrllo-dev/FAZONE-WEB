@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon, type IconName } from "./components/Icons";
 import { BUSINESS, COACHES, FACEBOOK_URL, MESSENGER_URL } from "./config";
-import { BOOKING_PROGRAMS, type BookingState, EMPTY_BOOKING, peso } from "./data";
+import { BOOKING_PROGRAMS, COURT_RENTAL_PROGRAMS, type BookingState, EMPTY_BOOKING, peso, TRAINING_PROGRAMS } from "./data";
 import Admin from "./pages/Admin";
 import Booking from "./pages/Booking";
 import Contact from "./pages/Contact";
@@ -258,7 +258,7 @@ function Home({
           </p>
         </div>
         <div className="program-grid">
-          {BOOKING_PROGRAMS.map((program) => {
+          {TRAINING_PROGRAMS.map((program) => {
             const isFeatured = program.id === "assessment";
             return (
               <article
@@ -295,6 +295,44 @@ function Home({
               </article>
             );
           })}
+        </div>
+
+        <div id="court-rentals" className="thp-court-rentals">
+          <div className="thp-court-rentals__head">
+            <div>
+              <p className="eyebrow">Thunderbird facility hourly rentals</p>
+              <h3 className="section-title" style={{ fontSize: "clamp(1.35rem, 2.5vw, 1.85rem)", margin: 0 }}>
+                Book the Pickleball Court or Basketball Half-Court
+              </h3>
+            </div>
+            <p className="section-copy" style={{ margin: 0 }}>
+              Rent the court slab by the hour with zero double-booking against coaching sessions.
+            </p>
+          </div>
+          <div className="thp-court-grid">
+            {COURT_RENTAL_PROGRAMS.map((rental) => (
+              <article className="program-card thp-program-card" key={rental.id}>
+                <div className="thp-program-top">
+                  <span className="thp-program-meta">{rental.duration}</span>
+                  <strong className="thp-program-price">{peso(rental.price)}</strong>
+                </div>
+                <h3 className="card-title">{rental.name}</h3>
+                <p className="thp-program-blurb">{rental.blurb}</p>
+                <ul className="thp-program-list">
+                  {rental.deliverables.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={() => book(rental.id, rental.defaultCoachId)}
+                  className="fa-btn fa-btn--ghost fa-btn--block"
+                >
+                  Reserve {rental.id === "pickleball" ? "Pickleball Court" : "Half-Court"}
+                </button>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
 

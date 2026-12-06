@@ -17,6 +17,7 @@ import {
   fromISO,
   getAssignedCoachName,
   getProgram,
+  isCourtRentalMode,
   longDate,
   peso,
   toISO,
@@ -24,16 +25,16 @@ import {
 import { fetchPublicSlots, type SlotAvailabilityResponse } from "../lib/api";
 import type { Route } from "../router";
 
-const STEPS = ["Program", "Date", "Time", "Athlete", "Confirm"] as const;
+const STEPS = ["Program", "Date", "Time", "Details", "Confirm"] as const;
 const TITLES = [
-  "Select your training program and coach",
-  "Pick your court session or start date",
-  "Reserve a facility time slot",
-  "Complete your athlete intake profile",
+  "Select your training program or court rental",
+  "Pick your court session or rental date",
+  "Reserve an open court hour",
+  "Complete your profile details",
   "Review and proceed to payment",
 ] as const;
 
-type ProgramFilter = "all" | "facility" | "digital";
+type ProgramFilter = "all" | "training" | "rentals";
 
 const RIM_STATUS_OPTIONS: RimStatus[] = [
   "Below backboard / net",
@@ -46,19 +47,16 @@ const TAKEOFF_OPTIONS: TakeoffStyle[] = ["One-Foot Jumper", "Two-Foot Jumper", "
 
 type Errors = Partial<Record<keyof AthleteInfo, string>>;
 
-function validate(a: AthleteInfo): Errors {
+function validate(a: AthleteInfo, isCourtRental: boolean): Errors {
   const e: Errors = {};
   if (a.fullName.trim().length < 2) {
-    e.fullName = "Enter the athlete's full name.";
+    e.fullName = "Enter the contact full name.";
   }
   const age = Number(a.age);
   if (!a.age.trim() || !Number.isInteger(age) || age < 5 || age > 85) {
     e.age = "Enter an age between 5 and 85.";
   } else if (age < 18 && !a.guardianConsent) {
-    e.guardianConsent = "Athletes under 18 require parent or guardian consent.";
-  }
-  if (!a.sport) {
-    e.sport = "Select a primary sport so your coach sets the right load.";
+    e.guardianConsent = "Participants under 18 require parent or guardian consent.";
   }
   const digits = a.phone.replace(/[\s-]/g, "");
   if (!/^(\+?63|0)?9\d{9}$/.test(digits)) {
@@ -67,13 +65,18 @@ function validate(a: AthleteInfo): Errors {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(a.email.trim())) {
     e.email = "Enter a valid email address for your booking ticket.";
   }
-  const h = Number(a.height);
-  if (!a.height.trim() || !Number.isFinite(h) || h < 120 || h > 230) {
-    e.height = "Enter height in cm between 120 and 230.";
-  }
-  const w = Number(a.weight);
-  if (!a.weight.trim() || !Number.isFinite(w) || w < 35 || w > 180) {
-    e.weight = "Enter weight in kg between 35 and 180.";
+  if (!isCourtRental) {
+    if (!a.sport) {
+      e.sport = "Select a primary sport so your coach sets the right load.";
+    }
+    const h = Number(a.height);
+    if (!a.height.trim() || !Number.isFinite(h) || h < 120 || h > 230) {
+      e.height = "Enter height in cm between 120 and 230.";
+    }
+    const w = Number(a.weight);
+    if (!a.weight.trim() || !Number.isFinite(w) || w < 35 || w > 180) {
+      e.weight = "Enter weight in kg between 35 and 180.";
+    }
   }
   return e;
 }
@@ -81,6 +84,7 @@ function validate(a: AthleteInfo): Errors {
 function getModeLabel(mode: string): string {
   if (mode === "DIGITAL_PROGRAM") return "Digital program";
   if (mode === "HYBRID_PASS") return "Digital + 4 gym sessions";
+  if (mode === "COURT_RENTAL") return "Court rental · Exclusive hour";
   return "In-person 1-on-1 / clinic";
 }
 
@@ -232,6 +236,7 @@ export default function Booking({
 
   const program = getProgram(booking.programId);
   const isDigitalOnly = program?.mode === "DIGITAL_PROGRAM";
+  const isCourtRental = isCourtRentalMode(program?.mode);
   const assignedCoach = getCoachById(booking.athlete.coachId || program?.defaultCoachId || "flight");
   const activeChannel =
     SOURCE_CHANNELS.find((c) => c.id === booking.athlete.sourceChannel) ?? DEFAULT_SOURCE_CHANNEL;
@@ -259,16 +264,16 @@ export default function Booking({
   }, [step, booking.date, booking.programId, isDigitalOnly]);
 
   const filteredPrograms = useMemo(() => {
-    if (filter === "facility") {
-      return BOOKING_PROGRAMS.filter((p) => p.mode === "FACILITY_SESSION");
+    if (filter === "training") {
+      return BOOKING_PROGRAMS.filter((p) => p.mode !== "COURT_RENTAL");
     }
-    if (filter === "digital") {
-      return BOOKING_PROGRAMS.filter((p) => p.mode === "DIGITAL_PROGRAM" || p.mode === "HYBRID_PASS");
+    if (filter === "rentals") {
+      return BOOKING_PROGRAMS.filter((p) => p.mode === "COURT_RENTAL");
     }
     return BOOKING_PROGRAMS;
   }, [filter]);
 
-  const errors = validate(booking.athlete);
+  const errors = validate(booking.athlete, isCourtRental);
   const show = (k: keyof AthleteInfo) => (tried || touched[k] ? errors[k] : undefined);
 
   const setAthlete = <K extends keyof AthleteInfo>(k: K, v: AthleteInfo[K]) =>
@@ -414,12 +419,12 @@ export default function Booking({
         {step === 0 && (
           <div style={{ display: "grid", gap: "1.5rem" }}>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.75rem" }}>
-              <div style={{ display: "inline-flex", flexWrap: "wrap", gap: "0.45rem" }} role="tablist" aria-label="Filter training programs">
+              <div style={{ display: "inline-flex", flexWrap: "wrap", gap: "0.45rem" }} role="tablist" aria-label="Filter training programs and court rentals">
                 {(
                   [
-                    { id: "all", label: "All Offerings (5)" },
-                    { id: "facility", label: "In-Person Court Sessions" },
-                    { id: "digital", label: "8-Week Digital & Hybrid" },
+                    { id: "all", label: "All Offerings (7)" },
+                    { id: "training", label: "Jump Programs & 1-on-1 (5)" },
+                    { id: "rentals", label: "Court Rentals (2)" },
                   ] as const
                 ).map((t) => {
                   const isActive = filter === t.id;
@@ -454,7 +459,7 @@ export default function Booking({
               )}
             </div>
 
-            <div className="program-pick" role="radiogroup" aria-label="Program">
+            <div className="program-pick" role="radiogroup" aria-label="Program or court rental">
               {filteredPrograms.map((p) => {
                 const selected = booking.programId === p.id;
                 const lead = getCoachById(p.defaultCoachId);
@@ -477,7 +482,8 @@ export default function Booking({
                       </div>
                       <p>{p.blurb}</p>
                       <small style={{ color: "var(--fa-text-muted)" }}>
-                        {p.duration} · {getModeLabel(p.mode)} · Lead: {lead.name}
+                        {p.duration} · {getModeLabel(p.mode)}
+                        {p.mode !== "COURT_RENTAL" ? ` · Lead: ${lead.name}` : " · Shared Court Slab"}
                       </small>
                     </div>
                   </button>
@@ -485,68 +491,87 @@ export default function Booking({
               })}
             </div>
 
-            <div
-              style={{
-                padding: "1.25rem",
-                borderRadius: "var(--fa-radius-card)",
-                border: "1px solid var(--fa-border)",
-                background: "var(--fa-surface)",
-                display: "grid",
-                gap: "0.9rem",
-              }}
-            >
-              <div>
-                <strong style={{ display: "block", fontSize: "1rem", fontFamily: "var(--fa-display)" }}>
-                  Select your FA Zone coach
-                </strong>
-                <p className="muted" style={{ fontSize: "0.84rem", marginTop: "0.2rem" }}>
-                  Choose Coach Flight Albiso, Coach Ralph Carillo, or Coach Chen Mendoza for your assessment, 1-on-1 coaching, or portal review.
-                </p>
-              </div>
+            {!isCourtRental ? (
               <div
-                role="radiogroup"
-                aria-label="Assigned FA Zone coach"
                 style={{
+                  padding: "1.25rem",
+                  borderRadius: "var(--fa-radius-card)",
+                  border: "1px solid var(--fa-border)",
+                  background: "var(--fa-surface)",
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
-                  gap: "0.75rem",
+                  gap: "0.9rem",
                 }}
               >
-                {COACHES.map((coach) => {
-                  const isCoachSelected = (booking.athlete.coachId || program?.defaultCoachId || "flight") === coach.id;
-                  return (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={isCoachSelected}
-                      key={coach.id}
-                      onClick={() => pickCoach(coach.id)}
-                      style={{
-                        textAlign: "left",
-                        padding: "1rem",
-                        borderRadius: "var(--fa-radius-card)",
-                        border: isCoachSelected ? "1.5px solid var(--fa-green)" : "1px solid var(--fa-border)",
-                        background: isCoachSelected ? "#1d2a1b" : "var(--fa-surface-raised)",
-                        color: "var(--fa-white)",
-                        cursor: "pointer",
-                        display: "grid",
-                        gap: "0.25rem",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
-                        <strong style={{ fontFamily: "var(--fa-display)", fontSize: "1rem", fontWeight: 700 }}>
-                          {coach.name}
-                        </strong>
-                        {isCoachSelected && <Icon name="check" size={16} />}
-                      </div>
-                      <span style={{ fontSize: "0.8rem", color: "var(--fa-green)", fontWeight: 600 }}>
-                        {coach.role}
-                      </span>
-                    </button>
-                  );
-                })}
+                <div>
+                  <strong style={{ display: "block", fontSize: "1rem", fontFamily: "var(--fa-display)" }}>
+                    Select your FA Zone coach
+                  </strong>
+                  <p className="muted" style={{ fontSize: "0.84rem", marginTop: "0.2rem" }}>
+                    Choose Coach Flight Albiso, Coach Ralph Carillo, or Coach Chen Mendoza for your assessment, 1-on-1 coaching, or portal review.
+                  </p>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Assigned FA Zone coach"
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
+                    gap: "0.75rem",
+                  }}
+                >
+                  {COACHES.map((coach) => {
+                    const isCoachSelected = (booking.athlete.coachId || program?.defaultCoachId || "flight") === coach.id;
+                    return (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={isCoachSelected}
+                        key={coach.id}
+                        onClick={() => pickCoach(coach.id)}
+                        style={{
+                          textAlign: "left",
+                          padding: "1rem",
+                          borderRadius: "var(--fa-radius-card)",
+                          border: isCoachSelected ? "1.5px solid var(--fa-green)" : "1px solid var(--fa-border)",
+                          background: isCoachSelected ? "#1d2a1b" : "var(--fa-surface-raised)",
+                          color: "var(--fa-white)",
+                          cursor: "pointer",
+                          display: "grid",
+                          gap: "0.25rem",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                          <strong style={{ fontFamily: "var(--fa-display)", fontSize: "1rem", fontWeight: 700 }}>
+                            {coach.name}
+                          </strong>
+                          {isCoachSelected && <Icon name="check" size={16} />}
+                        </div>
+                        <span style={{ fontSize: "0.8rem", color: "var(--fa-green)", fontWeight: 600 }}>
+                          {coach.role}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div
+                style={{
+                  padding: "1rem 1.25rem",
+                  borderRadius: "var(--fa-radius-card)",
+                  border: "1px solid var(--fa-border-strong)",
+                  background: "var(--fa-surface)",
+                  color: "var(--fa-text-secondary)",
+                  fontSize: "0.88rem",
+                  lineHeight: 1.5,
+                }}
+              >
+                <strong style={{ color: "var(--fa-green)", display: "block", marginBottom: "0.2rem" }}>
+                  Exclusive Thunderbird Court Reservation
+                </strong>
+                Booking a Pickleball or Half-Court hour locks the shared North Caloocan slab for your group with no jump coaching overlap and skips jump measurements at checkout.
+              </div>
+            )}
           </div>
         )}
 
@@ -596,8 +621,10 @@ export default function Booking({
                       {isTodayPast
                         ? "Cutoff passed"
                         : remaining === 0
-                          ? `Full (0 of ${maxCap} slots open)`
-                          : `${remaining} of ${maxCap} slots open`}
+                          ? serverSlot?.blockedBy || `Full (0 of ${maxCap} slots open)`
+                          : isCourtRental
+                            ? "Court open · Exclusive hour"
+                            : `${remaining} of ${maxCap} slots open`}
                     </small>
                   </button>
                 );
@@ -650,31 +677,33 @@ export default function Booking({
               </div>
             )}
 
-            <div className="field-row">
-              <Field label="Primary sport & position" htmlFor="athlete-sport" error={show("sport")}>
-                <select {...bind("sport")}>
-                  <option value="">Select your sport</option>
-                  {SPORTS.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Assigned FA Zone coach" htmlFor="athlete-coachId">
-                <select
-                  id="athlete-coachId"
-                  value={booking.athlete.coachId}
-                  onChange={(e) => pickCoach(e.target.value as CoachId)}
-                >
-                  {COACHES.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.role})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
+            {!isCourtRental && (
+              <div className="field-row">
+                <Field label="Primary sport & position" htmlFor="athlete-sport" error={show("sport")}>
+                  <select {...bind("sport")}>
+                    <option value="">Select your sport</option>
+                    {SPORTS.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Assigned FA Zone coach" htmlFor="athlete-coachId">
+                  <select
+                    id="athlete-coachId"
+                    value={booking.athlete.coachId}
+                    onChange={(e) => pickCoach(e.target.value as CoachId)}
+                  >
+                    {COACHES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.role})
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+            )}
 
             <div className="field-row">
               <Field label="Contact number (PH mobile)" htmlFor="athlete-phone" error={show("phone")}>
@@ -702,86 +731,104 @@ export default function Booking({
               <Field
                 label="Messenger name or handle (optional)"
                 htmlFor="athlete-socialHandle"
-                hint="Helps Coach Flight, Coach Ralph, and Coach Chen link prior DMs."
+                hint="Helps Coach Flight, Coach Ralph, and Coach Chen confirm faster."
               >
                 <input type="text" placeholder="@username or Messenger name" {...bind("socialHandle")} />
               </Field>
             </div>
 
-            <div className="field-row">
-              <Field label="Height (cm)" htmlFor="athlete-height" error={show("height")}>
-                <input type="number" inputMode="decimal" placeholder="178" {...bind("height")} />
-              </Field>
-              <Field label="Weight (kg)" htmlFor="athlete-weight" error={show("weight")}>
-                <input type="number" inputMode="decimal" placeholder="72" {...bind("weight")} />
-              </Field>
-            </div>
-
-            <div className="field-row">
-              <Field
-                label="Standing reach (cm, optional)"
-                htmlFor="athlete-standingReach"
-                hint="Flat-footed with one arm overhead."
-              >
-                <div style={{ display: "flex", gap: "0.5rem" }}>
-                  <input type="number" inputMode="decimal" placeholder="233" {...bind("standingReach")} />
-                  <button
-                    type="button"
-                    className="fa-btn fa-btn--ghost fa-btn--small"
-                    onClick={estimateStandingReach}
-                    title="Estimate standing reach from height (Height x 1.31)"
-                  >
-                    Estimate
-                  </button>
+            {!isCourtRental && (
+              <>
+                <div className="field-row">
+                  <Field label="Height (cm)" htmlFor="athlete-height" error={show("height")}>
+                    <input type="number" inputMode="decimal" placeholder="178" {...bind("height")} />
+                  </Field>
+                  <Field label="Weight (kg)" htmlFor="athlete-weight" error={show("weight")}>
+                    <input type="number" inputMode="decimal" placeholder="72" {...bind("weight")} />
+                  </Field>
                 </div>
-              </Field>
-              <Field
-                label="Current vertical jump (inches, optional)"
-                htmlFor="athlete-currentVertical"
-                hint="Leave blank if booking your baseline test."
-              >
-                <input type="number" inputMode="decimal" step="0.1" placeholder="28.0" {...bind("currentVertical")} />
-              </Field>
-            </div>
 
-            <div className="field-row">
-              <Field label="Current rim or net reach" htmlFor="athlete-rimStatus">
-                <select
-                  id="athlete-rimStatus"
-                  value={booking.athlete.rimStatus}
-                  onChange={(e) => setAthlete("rimStatus", e.target.value as RimStatus)}
-                >
-                  {RIM_STATUS_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Primary takeoff style" htmlFor="athlete-takeoffStyle">
-                <select
-                  id="athlete-takeoffStyle"
-                  value={booking.athlete.takeoffStyle}
-                  onChange={(e) => setAthlete("takeoffStyle", e.target.value as TakeoffStyle)}
-                >
-                  {TAKEOFF_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
+                <div className="field-row">
+                  <Field
+                    label="Standing reach (cm, optional)"
+                    htmlFor="athlete-standingReach"
+                    hint="Flat-footed with one arm overhead."
+                  >
+                    <div style={{ display: "flex", gap: "0.5rem" }}>
+                      <input type="number" inputMode="decimal" placeholder="233" {...bind("standingReach")} />
+                      <button
+                        type="button"
+                        className="fa-btn fa-btn--ghost fa-btn--small"
+                        onClick={estimateStandingReach}
+                        title="Estimate standing reach from height (Height x 1.31)"
+                      >
+                        Estimate
+                      </button>
+                    </div>
+                  </Field>
+                  <Field
+                    label="Current vertical jump (inches, optional)"
+                    htmlFor="athlete-currentVertical"
+                    hint="Leave blank if booking your baseline test."
+                  >
+                    <input type="number" inputMode="decimal" step="0.1" placeholder="28.0" {...bind("currentVertical")} />
+                  </Field>
+                </div>
+
+                <div className="field-row">
+                  <Field label="Current rim or net reach" htmlFor="athlete-rimStatus">
+                    <select
+                      id="athlete-rimStatus"
+                      value={booking.athlete.rimStatus}
+                      onChange={(e) => setAthlete("rimStatus", e.target.value as RimStatus)}
+                    >
+                      {RIM_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Primary takeoff style" htmlFor="athlete-takeoffStyle">
+                    <select
+                      id="athlete-takeoffStyle"
+                      value={booking.athlete.takeoffStyle}
+                      onChange={(e) => setAthlete("takeoffStyle", e.target.value as TakeoffStyle)}
+                    >
+                      {TAKEOFF_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+              </>
+            )}
 
             <Field
-              label="Injury history, knee/ankle pain notes, or jump goal (optional)"
+              label={
+                isCourtRental
+                  ? "Player count, net/equipment request, or group notes (optional)"
+                  : "Injury history, knee/ankle pain notes, or jump goal (optional)"
+              }
               htmlFor="athlete-injuryNotes"
             >
-              <textarea rows={2} placeholder="Patellar tendon tenderness, ankle sprain history, first dunk goal..." {...bind("injuryNotes")} />
+              <textarea
+                rows={2}
+                placeholder={
+                  isCourtRental
+                    ? "Example: 4 pickleball players, bringing own paddles..."
+                    : "Patellar tendon tenderness, ankle sprain history, first dunk goal..."
+                }
+                {...bind("injuryNotes")}
+              />
             </Field>
 
             <p className="form-note">
-              Your details remain private under the Philippine Data Privacy Act (RA 10173). {assignedCoach.name} uses them to calibrate plyometric contact volume and lifting loads.
+              {isCourtRental
+                ? "Your details remain private under RA 10173 and confirm your Thunderbird court reservation."
+                : `Your details remain private under the Philippine Data Privacy Act (RA 10173). ${assignedCoach.name} uses them to calibrate plyometric contact volume and lifting loads.`}
             </p>
           </form>
         )}
@@ -791,8 +838,12 @@ export default function Booking({
           <div className="confirm">
             <div className="confirm-card">
               {[
-                ["Program", `${program.name} (${getModeLabel(program.mode)})`, 0],
-                ["Assigned coach", getAssignedCoachName(booking.athlete.coachId, booking.programId), 0],
+                [isCourtRental ? "Court rental" : "Program", `${program.name} (${getModeLabel(program.mode)})`, 0],
+                [
+                  isCourtRental ? "Facility court" : "Assigned coach",
+                  isCourtRental ? "Thunderbird Court Slab · North Caloocan" : getAssignedCoachName(booking.athlete.coachId, booking.programId),
+                  0,
+                ],
                 [
                   "Schedule",
                   isDigitalOnly
@@ -801,17 +852,23 @@ export default function Booking({
                   isDigitalOnly ? 0 : 1,
                 ],
                 [
-                  "Athlete profile",
-                  `${booking.athlete.fullName}, Age ${booking.athlete.age} · ${booking.athlete.sport}`,
+                  isCourtRental ? "Lead renter" : "Athlete profile",
+                  isCourtRental
+                    ? `${booking.athlete.fullName}, Age ${booking.athlete.age}`
+                    : `${booking.athlete.fullName}, Age ${booking.athlete.age} · ${booking.athlete.sport}`,
                   3,
                 ],
-                [
-                  "Measurements",
-                  `${booking.athlete.height} cm · ${booking.athlete.weight} kg · Reach ${
-                    booking.athlete.standingReach || Math.round((Number(booking.athlete.height) || 175) * 1.31)
-                  } cm · ${booking.athlete.takeoffStyle}`,
-                  3,
-                ],
+                ...(isCourtRental
+                  ? []
+                  : [
+                      [
+                        "Measurements",
+                        `${booking.athlete.height} cm · ${booking.athlete.weight} kg · Reach ${
+                          booking.athlete.standingReach || Math.round((Number(booking.athlete.height) || 175) * 1.31)
+                        } cm · ${booking.athlete.takeoffStyle}`,
+                        3,
+                      ],
+                    ]),
                 [
                   "Discovery source",
                   `${activeChannel.label}${booking.athlete.socialHandle ? ` (${booking.athlete.socialHandle})` : ""}`,
@@ -827,7 +884,7 @@ export default function Booking({
                 </div>
               ))}
               <div className="confirm-total">
-                <span>Program fee</span>
+                <span>{isCourtRental ? "Court rental fee" : "Program fee"}</span>
                 <strong style={{ fontFamily: "var(--fa-mono)", fontVariantNumeric: "tabular-nums" }}>
                   {peso(program.price)}
                 </strong>
@@ -846,7 +903,7 @@ export default function Booking({
             {program ? (
               <>
                 <strong>
-                  {program.name} · {assignedCoach.name}
+                  {isCourtRental ? `${program.name} · Thunderbird Court` : `${program.name} · ${assignedCoach.name}`}
                 </strong>
                 <span>
                   {isDigitalOnly
@@ -857,7 +914,7 @@ export default function Booking({
                 </span>
               </>
             ) : (
-              <span>Select a program and coach above to continue.</span>
+              <span>Select a program or court rental above to continue.</span>
             )}
           </div>
           <button

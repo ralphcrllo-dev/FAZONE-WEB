@@ -21,7 +21,7 @@ export default function Directory({
             className="fa-btn fa-btn--primary"
             onClick={() => go("book")}
           >
-            Book facility session
+            Book coaching or court rental
           </button>
           <button
             type="button"
