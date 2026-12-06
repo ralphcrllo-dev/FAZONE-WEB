@@ -152,11 +152,37 @@ function isProductionRuntime(): boolean {
   return process.env.VERCEL === "1" || process.env.NODE_ENV === "production";
 }
 
-function getSigningSecret(): string | null {
+export function getSigningSecret(): string | null {
   const envSecret = process.env.SESSION_SIGNING_SECRET?.trim();
   if (envSecret && envSecret.length >= 24) return envSecret;
   if (isProductionRuntime()) return null;
   return DEV_FALLBACK_SECRET;
+}
+
+const TICKET_TOKEN_TTL_SEC = 24 * 60 * 60;
+
+export function createTicketViewToken(bookingNumber: string): string | null {
+  const secret = getSigningSecret();
+  if (!secret) return null;
+  const code = bookingNumber.trim().toUpperCase();
+  const exp = Math.floor(Date.now() / 1000) + TICKET_TOKEN_TTL_SEC;
+  const payload = `ticket.${code}.${exp}`;
+  const sig = createHmac("sha256", secret).update(payload).digest("hex");
+  return `${exp}.${sig}`;
+}
+
+export function verifyTicketViewToken(bookingNumber: string, token: string): boolean {
+  const secret = getSigningSecret();
+  if (!secret || !token) return false;
+  const code = bookingNumber.trim().toUpperCase();
+  const dot = token.indexOf(".");
+  if (dot <= 0) return false;
+  const expStr = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const exp = Number(expStr);
+  if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  const expected = createHmac("sha256", secret).update(`ticket.${code}.${expStr}`).digest("hex");
+  return sha256Equal(sig, expected);
 }
 
 export function isTurnstileRequired(): boolean {
@@ -285,7 +311,10 @@ export interface ValidatedBookingInput {
   injuryNotes: string;
 }
 
-export function validateBookingBody(body: Record<string, unknown>):
+export function validateBookingBody(
+  body: Record<string, unknown>,
+  options?: { skipPaymentReference?: boolean }
+):
   | { ok: true; value: ValidatedBookingInput }
   | { ok: false; error: string } {
   const programId = pickEnum(body.programId, VALID_PROGRAM_IDS);
@@ -305,7 +334,7 @@ export function validateBookingBody(body: Record<string, unknown>):
   }
 
   const paymentReference = cleanText(body.paymentReference, 80);
-  if (method !== "cash" && paymentReference.length < 4) {
+  if (!options?.skipPaymentReference && method !== "cash" && paymentReference.length < 4) {
     return {
       ok: false,
       error: "Enter your GCash, Maya, or QR Ph payment reference number before confirming.",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
-import { COACHES, type CoachId, getCoachById } from "../config";
+import { COACHES, type CoachId, getCoachById, MESSENGER_URL } from "../config";
 import {
   type BookingState,
   DEFAULT_PAIN_TRACK,
@@ -28,7 +28,9 @@ type PortalTab = "program" | "pain" | "logs" | "videos";
 function formatBookingStatusLabel(status: string): string {
   switch (status) {
     case "PENDING_VERIFICATION":
-      return "Pending verification";
+      return "Pending payment verification";
+    case "PENDING_PAYMENT":
+      return "Awaiting PayMongo checkout";
     case "PAID_CONFIRMED":
       return "Paid & confirmed";
     case "CASH_HOLD":
@@ -37,6 +39,8 @@ function formatBookingStatusLabel(status: string): string {
       return "Checked in";
     case "CANCELLED":
       return "Cancelled";
+    case "EXPIRED":
+      return "Expired hold";
     default:
       return status.replace(/_/g, " ");
   }
@@ -357,6 +361,10 @@ export default function Dashboard({
   };
 
   const isUnlocked = Boolean(portalData);
+  const isPaidEntitled = portalData
+    ? (portalData.portalEntitled ??
+      (portalData.booking.status === "PAID_CONFIRMED" || portalData.booking.status === "CHECKED_IN"))
+    : false;
   const unlockedProgram = getProgram(portalData?.booking.programId ?? null);
   const isRentalPass = isCourtRentalMode(unlockedProgram?.mode);
   const completedDrills = portalData ? portalData.booking.completedDrills : previewDrills;
@@ -384,12 +392,14 @@ export default function Dashboard({
   const curriculumPct = Math.round((completedCount / totalDrillsCount) * 100);
   const activePhase = JUMP_CURRICULUM.find((p) => p.id === selectedPhaseId) ?? DEFAULT_PROGRAM_PHASE;
   const activePhaseCoach = getCoachById(activePhase.leadCoachId);
+  const isPhaseGated = activePhase.phaseNumber > 1 && !isPaidEntitled;
 
   const handleToggleDrill = async (drillId: string) => {
     if (!portalAuth || !portalData) {
       togglePreviewDrill(drillId);
       return;
     }
+    if (!isPaidEntitled) return;
     try {
       const updated = await portalApiCall({
         action: "toggle_drill",
@@ -408,6 +418,7 @@ export default function Dashboard({
       setPreviewPain(score ?? previewPain, trackId);
       return;
     }
+    if (!isPaidEntitled) return;
     try {
       const updated = await portalApiCall({
         action: "set_pain",
@@ -424,7 +435,7 @@ export default function Dashboard({
 
   const handleAddJumpLog = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!portalAuth || !portalData) return;
+    if (!portalAuth || !portalData || !isPaidEntitled) return;
     const cmVal = Number(newVertCm);
     const vertIn = toInFromCm(cmVal);
     const reach = Number(newReachCm) || portalData.booking.standingReachCm;
@@ -445,14 +456,14 @@ export default function Dashboard({
       setPortalData(updated);
       setNewNote("");
       setLogSavedBanner(`Saved ${cmVal.toFixed(1)} cm (${vertIn.toFixed(1)} in).`);
-    } catch {
-      setLogSavedBanner("Could not save entry right now.");
+    } catch (err) {
+      setLogSavedBanner(err instanceof Error ? err.message : "Could not save entry right now.");
     }
   };
 
   const handleVideoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!portalAuth || !portalData) return;
+    if (!portalAuth || !portalData || !isPaidEntitled) return;
     if (clipTitle.trim().length < 3 || videoUrlOrNote.trim().length < 5) {
       setVideoSavedBanner("Enter a clip title and a valid link or note.");
       return;
@@ -470,16 +481,30 @@ export default function Dashboard({
       setClipTitle("");
       setVideoUrlOrNote("");
       setVideoSavedBanner(`Queued for ${getCoachById(videoCoachId).name}.`);
-    } catch {
-      setVideoSavedBanner("Could not queue clip right now.");
+    } catch (err) {
+      setVideoSavedBanner(err instanceof Error ? err.message : "Could not queue clip right now.");
     }
   };
 
   const portalTabs: { id: PortalTab; label: string; meta: string }[] = [
-    { id: "program", label: "8-Week Jump Program", meta: `${completedCount}/${totalDrillsCount} drills` },
+    { id: "program", label: "8-Week Jump Program", meta: isPaidEntitled || !isUnlocked ? `${completedCount}/${totalDrillsCount} drills` : "Phase 1 preview" },
     { id: "pain", label: "Pain-Free Tendon Tracks", meta: `${morningPainScore}/10 pain` },
-    { id: "logs", label: "Jump Logs & Progress", meta: currentVertCm > 0 ? `${currentVertCm} cm` : "Baseline pending" },
-    { id: "videos", label: "Video Review & Booking", meta: isUnlocked ? `${videos.length} clips` : "Ticket locked" },
+    {
+      id: "logs",
+      label: "Jump Logs & Progress",
+      meta: !isUnlocked
+        ? "Ticket locked"
+        : !isPaidEntitled
+          ? "Pending verification"
+          : currentVertCm > 0
+            ? `${currentVertCm} cm`
+            : "Baseline pending",
+    },
+    {
+      id: "videos",
+      label: "Video Review & Booking",
+      meta: !isUnlocked ? "Ticket locked" : !isPaidEntitled ? "Status only" : `${videos.length} clips`,
+    },
   ];
 
   return (
@@ -498,8 +523,12 @@ export default function Dashboard({
       >
         <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "1rem" }}>
           <div>
-            <p style={{ margin: "0 0 0.25rem", fontSize: "0.82rem", color: "var(--fa-green)", fontWeight: 600 }}>
-              {isUnlocked ? "Verified Athlete Portal" : "FA Zone 8-Week Program Preview & Ticket Lookup"}
+            <p style={{ margin: "0 0 0.25rem", fontSize: "0.82rem", color: isUnlocked && !isPaidEntitled ? "#f59e0b" : "var(--fa-green)", fontWeight: 600 }}>
+              {isUnlocked
+                ? isPaidEntitled
+                  ? "Verified & Paid Athlete Portal"
+                  : "Ticket Status Check · Pending Payment Verification"
+                : "FA Zone 8-Week Program Preview & Ticket Lookup"}
             </p>
             <h1
               style={{
@@ -528,6 +557,41 @@ export default function Dashboard({
             )}
           </div>
         </div>
+
+        {portalData && !isPaidEntitled && (
+          <div
+            role="status"
+            style={{
+              padding: "0.95rem 1.05rem",
+              borderRadius: "0.5rem",
+              border: "1px solid rgba(245, 158, 11, 0.55)",
+              background: "rgba(245, 158, 11, 0.08)",
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+            }}
+          >
+            <div style={{ display: "grid", gap: "0.2rem", maxWidth: "46rem" }}>
+              <strong style={{ color: "#fbbf24", fontSize: "0.92rem" }}>
+                {portalData.booking.bookingNumber} · {formatBookingStatusLabel(portalData.booking.status)}
+              </strong>
+              <span style={{ fontSize: "0.84rem", color: "var(--fa-text-secondary)", lineHeight: 1.45 }}>
+                {portalData.portalNotice ||
+                  "Read-only ticket check is open. Full Phases 2 and 3, drill tracking, jump logs, and video review unlock after coach payment verification or PayMongo settlement."}
+              </span>
+            </div>
+            <a
+              href={MESSENGER_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="fa-btn fa-btn--primary fa-btn--small"
+            >
+              <Icon name="messenger" size={16} /> Send Payment Proof
+            </a>
+          </div>
+        )}
 
         {!isUnlocked ? (
           <form
@@ -827,61 +891,102 @@ export default function Dashboard({
             </span>
           </div>
 
-          <div
-            style={{
-              marginTop: "1rem",
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 17rem), 1fr))",
-              gap: "0.9rem",
-            }}
-          >
-            {activePhase.drills.map((drill) => {
-              const isDone = completedDrills.includes(drill.id);
-              const drillCoach = getCoachById(drill.coachId);
-              return (
-                <article
-                  key={drill.id}
-                  style={{
-                    padding: "1.15rem",
-                    borderRadius: "0.5rem",
-                    border: isDone ? "1px solid var(--fa-green)" : "1px solid var(--fa-border)",
-                    background: "var(--fa-black)",
-                    display: "grid",
-                    gap: "0.65rem",
-                    alignContent: "space-between",
-                  }}
-                >
-                  <div style={{ display: "grid", gap: "0.45rem" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.78rem", color: "var(--fa-text-muted)" }}>
-                      <span>{drillCoach.name}</span>
-                      <span>
-                        {drill.plyoContacts ? `${drill.plyoContacts} contacts · ` : ""}
-                        Rest {drill.rest}
-                      </span>
-                    </div>
-                    <h3 style={{ margin: 0, fontSize: "1.02rem", fontWeight: 700, color: "var(--fa-white)" }}>
-                      {drill.name}
-                    </h3>
-                    <div style={{ fontSize: "0.84rem", fontWeight: 600, color: "var(--fa-green)" }}>
-                      {drill.setsReps}
-                    </div>
-                    <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--fa-text-secondary)", lineHeight: 1.5 }}>
-                      {drill.cue}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    className={`fa-btn fa-btn--small ${isDone ? "fa-btn--primary" : "fa-btn--ghost"}`}
-                    onClick={() => handleToggleDrill(drill.id)}
+          {isPhaseGated ? (
+            <div
+              style={{
+                marginTop: "1rem",
+                padding: "1.35rem",
+                borderRadius: "0.5rem",
+                border: "1px solid rgba(245, 158, 11, 0.45)",
+                background: "rgba(245, 158, 11, 0.06)",
+                display: "grid",
+                gap: "0.75rem",
+              }}
+            >
+              <strong style={{ fontSize: "1rem", color: "#fbbf24" }}>
+                Phase {activePhase.phaseNumber} unlocks after payment verification
+              </strong>
+              <p className="muted" style={{ margin: 0, fontSize: "0.88rem", lineHeight: 1.55 }}>
+                {isUnlocked && portalData
+                  ? `Ticket ${portalData.booking.bookingNumber} is saved as ${formatBookingStatusLabel(portalData.booking.status)}. Full Phases 2 and 3 drill prescriptions unlock once payment is confirmed.`
+                  : "Phase 1 is open to preview. Book a session or enter a paid FAZ ticket code above to unlock Phases 2 and 3."}
+              </p>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.65rem" }}>
+                {isUnlocked ? (
+                  <a
+                    href={MESSENGER_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="fa-btn fa-btn--primary fa-btn--small"
                   >
-                    <Icon name="check" size={16} />
-                    {isDone ? "Completed" : "Mark complete"}
+                    <Icon name="messenger" size={16} /> Send Payment Proof
+                  </a>
+                ) : (
+                  <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => go("book")}>
+                    Unlock Full 8-Week Program
                   </button>
-                </article>
-              );
-            })}
-          </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div
+              style={{
+                marginTop: "1rem",
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 17rem), 1fr))",
+                gap: "0.9rem",
+              }}
+            >
+              {activePhase.drills.map((drill) => {
+                const isDone = completedDrills.includes(drill.id);
+                const drillCoach = getCoachById(drill.coachId);
+                const drillLocked = isUnlocked && !isPaidEntitled;
+                return (
+                  <article
+                    key={drill.id}
+                    style={{
+                      padding: "1.15rem",
+                      borderRadius: "0.5rem",
+                      border: isDone ? "1px solid var(--fa-green)" : "1px solid var(--fa-border)",
+                      background: "var(--fa-black)",
+                      display: "grid",
+                      gap: "0.65rem",
+                      alignContent: "space-between",
+                    }}
+                  >
+                    <div style={{ display: "grid", gap: "0.45rem" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.78rem", color: "var(--fa-text-muted)" }}>
+                        <span>{drillCoach.name}</span>
+                        <span>
+                          {drill.plyoContacts ? `${drill.plyoContacts} contacts · ` : ""}
+                          Rest {drill.rest}
+                        </span>
+                      </div>
+                      <h3 style={{ margin: 0, fontSize: "1.02rem", fontWeight: 700, color: "var(--fa-white)" }}>
+                        {drill.name}
+                      </h3>
+                      <div style={{ fontSize: "0.84rem", fontWeight: 600, color: "var(--fa-green)" }}>
+                        {drill.setsReps}
+                      </div>
+                      <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--fa-text-secondary)", lineHeight: 1.5 }}>
+                        {drill.cue}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`fa-btn fa-btn--small ${isDone ? "fa-btn--primary" : "fa-btn--ghost"}`}
+                      disabled={drillLocked}
+                      onClick={() => handleToggleDrill(drill.id)}
+                    >
+                      <Icon name={drillLocked ? "lock" : "check"} size={16} />
+                      {drillLocked ? "Locked until verified" : isDone ? "Completed" : "Mark complete"}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
@@ -935,11 +1040,13 @@ export default function Dashboard({
             >
               {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((score) => {
                 const isSelected = morningPainScore === score;
+                const painLocked = isUnlocked && !isPaidEntitled;
                 return (
                   <button
                     key={score}
                     type="button"
                     aria-pressed={isSelected}
+                    disabled={painLocked}
                     onClick={() => handleSetPain(score)}
                     style={{
                       flex: "1 0 2.35rem",
@@ -950,7 +1057,8 @@ export default function Dashboard({
                       color: isSelected ? "var(--fa-green-ink)" : "var(--fa-white)",
                       fontWeight: isSelected ? 700 : 500,
                       fontSize: "0.86rem",
-                      cursor: "pointer",
+                      cursor: painLocked ? "not-allowed" : "pointer",
+                      opacity: painLocked ? 0.65 : 1,
                     }}
                   >
                     {score}
@@ -973,12 +1081,14 @@ export default function Dashboard({
             {PAIN_TRACKS.map((track) => {
               const isSelected = track.id === activePainTrack.id;
               const trackCoach = getCoachById(track.leadCoachId);
+              const painLocked = isUnlocked && !isPaidEntitled;
               return (
                 <button
                   key={track.id}
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
+                  disabled={painLocked}
                   onClick={() => handleSetPain(undefined, track.id)}
                   style={{
                     padding: "0.9rem 1rem",
@@ -987,7 +1097,8 @@ export default function Dashboard({
                     background: isSelected ? "var(--fa-surface-raised)" : "var(--fa-black)",
                     color: "var(--fa-white)",
                     textAlign: "left",
-                    cursor: "pointer",
+                    cursor: painLocked ? "not-allowed" : "pointer",
+                    opacity: painLocked ? 0.7 : 1,
                     display: "grid",
                     gap: "0.25rem",
                   }}
@@ -1069,8 +1180,12 @@ export default function Dashboard({
             <h2 className="dcard-title" style={{ marginBottom: "0.75rem" }}>
               Verified jump progression
             </h2>
-            {isUnlocked ? (
+            {isUnlocked && isPaidEntitled ? (
               <ProgressChart logs={logs} />
+            ) : isUnlocked && portalData ? (
+              <p className="muted" style={{ fontSize: "0.9rem" }}>
+                Jump logs for <strong>{portalData.booking.bookingNumber}</strong> unlock once payment status changes from {formatBookingStatusLabel(portalData.booking.status)} to Paid &amp; confirmed.
+              </p>
             ) : (
               <p className="muted" style={{ fontSize: "0.9rem" }}>
                 Unlock your Athlete Portal above using your FAZ booking ticket code to inspect or add jump logs.
@@ -1086,7 +1201,7 @@ export default function Dashboard({
               Save a Vertec or Jump Analyzer test checkpoint in cm.
             </p>
 
-            {isUnlocked ? (
+            {isUnlocked && isPaidEntitled ? (
               <form onSubmit={handleAddJumpLog} style={{ display: "grid", gap: "0.85rem" }}>
                 <div className="field-row">
                   <div className="field">
@@ -1148,6 +1263,20 @@ export default function Dashboard({
                   </p>
                 )}
               </form>
+            ) : isUnlocked ? (
+              <div style={{ display: "grid", gap: "0.75rem" }}>
+                <p className="muted" style={{ margin: 0, fontSize: "0.86rem", lineHeight: 1.5 }}>
+                  Vertec and Jump Analyzer test entries lock until your reservation is marked Paid &amp; confirmed.
+                </p>
+                <a
+                  href={MESSENGER_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="fa-btn fa-btn--ghost fa-btn--small"
+                >
+                  Send Payment Proof on Messenger
+                </a>
+              </div>
             ) : (
               <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => go("measure")}>
                 Test your vertical free with Jump Analyzer
@@ -1192,59 +1321,89 @@ export default function Dashboard({
                 alignItems: "start",
               }}
             >
-              <form
-                onSubmit={handleVideoSubmit}
-                style={{
-                  padding: "1.1rem",
-                  borderRadius: "0.5rem",
-                  background: "var(--fa-black)",
-                  border: "1px solid var(--fa-border)",
-                  display: "grid",
-                  gap: "0.8rem",
-                }}
-              >
-                <strong style={{ fontSize: "0.96rem" }}>Submit clip for {portalData.booking.athleteName}</strong>
-                <div className="field">
-                  <label htmlFor="video-clip-title">Clip title</label>
-                  <input
-                    id="video-clip-title"
-                    type="text"
-                    required
-                    placeholder="Two-foot penultimate approach clip"
-                    value={clipTitle}
-                    onChange={(e) => setClipTitle(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="video-url-note">Video link or note</label>
-                  <input
-                    id="video-url-note"
-                    type="text"
-                    required
-                    placeholder="drive.google.com/... or IG Reel link"
-                    value={videoUrlOrNote}
-                    onChange={(e) => setVideoUrlOrNote(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="video-review-coach">Reviewing coach</label>
-                  <select id="video-review-coach" value={videoCoachId} onChange={(e) => setVideoCoachId(e.target.value as CoachId)}>
-                    {COACHES.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <button type="submit" className="fa-btn fa-btn--primary fa-btn--small fa-btn--block">
-                  Submit video for review
-                </button>
-                {videoSavedBanner && (
-                  <p role="status" style={{ margin: 0, color: "var(--fa-green)", fontSize: "0.84rem" }}>
-                    {videoSavedBanner}
+              {isPaidEntitled ? (
+                <form
+                  onSubmit={handleVideoSubmit}
+                  style={{
+                    padding: "1.1rem",
+                    borderRadius: "0.5rem",
+                    background: "var(--fa-black)",
+                    border: "1px solid var(--fa-border)",
+                    display: "grid",
+                    gap: "0.8rem",
+                  }}
+                >
+                  <strong style={{ fontSize: "0.96rem" }}>Submit clip for {portalData.booking.athleteName}</strong>
+                  <div className="field">
+                    <label htmlFor="video-clip-title">Clip title</label>
+                    <input
+                      id="video-clip-title"
+                      type="text"
+                      required
+                      placeholder="Two-foot penultimate approach clip"
+                      value={clipTitle}
+                      onChange={(e) => setClipTitle(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="video-url-note">Video link or note</label>
+                    <input
+                      id="video-url-note"
+                      type="text"
+                      required
+                      placeholder="drive.google.com/... or IG Reel link"
+                      value={videoUrlOrNote}
+                      onChange={(e) => setVideoUrlOrNote(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="video-review-coach">Reviewing coach</label>
+                    <select id="video-review-coach" value={videoCoachId} onChange={(e) => setVideoCoachId(e.target.value as CoachId)}>
+                      {COACHES.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button type="submit" className="fa-btn fa-btn--primary fa-btn--small fa-btn--block">
+                    Submit video for review
+                  </button>
+                  {videoSavedBanner && (
+                    <p role="status" style={{ margin: 0, color: "var(--fa-green)", fontSize: "0.84rem" }}>
+                      {videoSavedBanner}
+                    </p>
+                  )}
+                </form>
+              ) : (
+                <div
+                  style={{
+                    padding: "1.1rem",
+                    borderRadius: "0.5rem",
+                    background: "rgba(245, 158, 11, 0.06)",
+                    border: "1px solid rgba(245, 158, 11, 0.45)",
+                    display: "grid",
+                    gap: "0.75rem",
+                  }}
+                >
+                  <strong style={{ fontSize: "0.96rem", color: "#fbbf24" }}>
+                    Video queue unlocks after payment verification
+                  </strong>
+                  <p className="muted" style={{ margin: 0, fontSize: "0.86rem", lineHeight: 1.5 }}>
+                    Your booking pass summary on the right is live for gate verification, while clip submissions unlock once payment confirms.
                   </p>
-                )}
-              </form>
+                  <div>
+                    <a
+                      href={MESSENGER_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="fa-btn fa-btn--primary fa-btn--small"
+                    >
+                      <Icon name="messenger" size={16} /> Send Payment Proof
+                    </a>
+                  </div>
+                </div>
+              )}
 
               <div style={{ display: "grid", gap: "0.85rem" }}>
                 <article
@@ -1261,7 +1420,9 @@ export default function Dashboard({
                     <strong style={{ color: "var(--fa-green)", fontFamily: "var(--fa-mono)" }}>
                       {portalData.booking.bookingNumber}
                     </strong>
-                    <span style={{ fontSize: "0.75rem", fontWeight: 600 }}>{portalData.booking.status}</span>
+                    <span style={{ fontSize: "0.75rem", fontWeight: 600 }}>
+                      {formatBookingStatusLabel(portalData.booking.status)}
+                    </span>
                   </div>
                   <strong>{portalData.booking.programName}</strong>
                   <span className="muted" style={{ fontSize: "0.84rem" }}>

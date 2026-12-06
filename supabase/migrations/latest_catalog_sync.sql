@@ -34,7 +34,7 @@ alter table public.bookings
 alter table public.bookings
   drop constraint if exists bookings_status_check,
   add constraint bookings_status_check
-  check (status in ('PENDING_VERIFICATION', 'PAID_CONFIRMED', 'CASH_HOLD', 'CHECKED_IN', 'CANCELLED', 'PENDING_PAYMENT', 'EXPIRED'));
+  check (status in ('PENDING_VERIFICATION', 'PENDING_PAYMENT', 'PAID_CONFIRMED', 'CASH_HOLD', 'CHECKED_IN', 'CANCELLED', 'EXPIRED'));
 
 alter table public.jump_logs
   drop constraint if exists jump_logs_coach_id_check,

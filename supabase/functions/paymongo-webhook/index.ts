@@ -1,14 +1,16 @@
-// Supabase Edge Function: paymongo-webhook
-// Verifies Paymongo-Signature HMAC-SHA256 and marks bookings PAID_CONFIRMED while unlocking the 8-Week Jump Program.
+// Supabase Edge Function Reference: paymongo-webhook
+// Active production HMAC-SHA256 webhook verification (`t,te,li`) runs in `api/paymongo-webhook.ts` + `api/_lib/paymongo.ts`.
+// Marks bookings PAID_CONFIRMED (or EXPIRED) using raw request payload + Paymongo-Signature verification.
 
 export interface PaymongoWebhookEvent {
   data: {
     id: string;
     attributes: {
-      type: "checkout_session.payment.paid" | "payment.paid" | "payment.failed";
+      type: "checkout_session.payment.paid" | "checkout_session.expired" | "payment.paid" | "payment.failed";
       data: {
         id: string;
         attributes: {
+          reference_number?: string;
           payment_method_used?: string;
           metadata?: {
             booking_number?: string;
@@ -29,10 +31,11 @@ export function extractWebhookBookingMetadata(event: PaymongoWebhookEvent) {
   return {
     eventType,
     checkoutSessionId: inner.id,
-    bookingNumber: metadata.booking_number ?? null,
+    bookingNumber: inner.attributes.reference_number ?? metadata.booking_number ?? null,
     programId: metadata.program_id ?? null,
     sourceChannel: metadata.source_channel ?? "web",
     coachId: metadata.coach_id ?? "flight",
     isPaid: eventType === "checkout_session.payment.paid" || eventType === "payment.paid",
+    isExpired: eventType === "checkout_session.expired" || eventType === "payment.failed",
   };
 }

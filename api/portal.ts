@@ -55,9 +55,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!/^p[1-3]-d[1-4]$/.test(drillId)) {
         return sendJson(res, 400, { error: "Invalid drill identifier." });
       }
-      const updated = await updateAthleteDrillOrPain(bookingNumber, contactVerify, { toggleDrillId: drillId });
-      if (!updated) return sendJson(res, 404, { error: "Unauthorized ticket verification." });
-      return sendJson(res, 200, updated);
+      const result = await updateAthleteDrillOrPain(bookingNumber, contactVerify, { toggleDrillId: drillId });
+      if (!result.ok) return sendJson(res, result.status, { error: result.error });
+      return sendJson(res, 200, result.data);
     }
 
     if (action === "set_pain") {
@@ -69,12 +69,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (body.trackId !== undefined && trackId === null) {
         return sendJson(res, 400, { error: "Invalid tendon track." });
       }
-      const updated = await updateAthleteDrillOrPain(bookingNumber, contactVerify, {
+      const result = await updateAthleteDrillOrPain(bookingNumber, contactVerify, {
         ...(score !== undefined && score !== null ? { morningPainScore: score } : {}),
         ...(trackId !== undefined && trackId !== null ? { activePainTrackId: trackId } : {}),
       });
-      if (!updated) return sendJson(res, 404, { error: "Unauthorized ticket verification." });
-      return sendJson(res, 200, updated);
+      if (!result.ok) return sendJson(res, result.status, { error: result.error });
+      return sendJson(res, 200, result.data);
     }
 
     if (action === "add_jump_log") {
@@ -88,7 +88,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (body.standingReachCm !== undefined && reachCm === null) {
         return sendJson(res, 400, { error: "Standing reach must be between 130 and 310 cm." });
       }
-      const ok = await addJumpLogForBooking({
+      const jumpRes = await addJumpLogForBooking({
         bookingNumber,
         verticalInches: vertIn,
         ...(reachCm !== undefined && reachCm !== null ? { standingReachCm: reachCm } : {}),
@@ -96,7 +96,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         coachNote: note || "Athlete portal vertical jump check logged.",
         verifiedByContact: contactVerify,
       });
-      if (!ok) return sendJson(res, 404, { error: "Unauthorized ticket verification." });
+      if (!jumpRes.ok) return sendJson(res, jumpRes.status, { error: jumpRes.error });
       const data = await lookupAthletePortalData(bookingNumber, contactVerify);
       return sendJson(res, 200, data);
     }
@@ -108,9 +108,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (clipTitle.length < 3 || videoUrlOrNote.length < 5) {
         return sendJson(res, 400, { error: "Provide both a clip title and a valid link or note." });
       }
-      const updated = await addVerifiedAthleteVideo(bookingNumber, contactVerify, clipTitle, videoUrlOrNote, coachId);
-      if (!updated) return sendJson(res, 404, { error: "Unauthorized ticket verification." });
-      return sendJson(res, 200, updated);
+      const vidRes = await addVerifiedAthleteVideo(bookingNumber, contactVerify, clipTitle, videoUrlOrNote, coachId);
+      if (!vidRes.ok) return sendJson(res, vidRes.status, { error: vidRes.error });
+      return sendJson(res, 200, vidRes.data);
     }
 
     return sendJson(res, 400, { error: "Unsupported portal action." });

@@ -30,6 +30,9 @@ export interface HashParams {
   program?: string;
   coach?: string;
   booking?: string;
+  token?: string;
+  gateway?: string;
+  cancelled?: string;
 }
 
 const parseRoute = (): Route => {
@@ -48,10 +51,16 @@ export const parseHashParams = (): HashParams => {
   const program = params.get("program");
   const coach = params.get("coach");
   const booking = params.get("booking");
+  const token = params.get("token");
+  const gateway = params.get("gateway");
+  const cancelled = params.get("cancelled");
   if (src) out.src = src;
   if (program) out.program = program;
   if (coach) out.coach = coach;
   if (booking) out.booking = booking;
+  if (token) out.token = token;
+  if (gateway) out.gateway = gateway;
+  if (cancelled) out.cancelled = cancelled;
   return out;
 };
 

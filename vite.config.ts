@@ -398,6 +398,8 @@ function faZoneLocalApiPlugin(): Plugin {
     '/api/health': '/api/health.ts',
     '/api/slots': '/api/slots.ts',
     '/api/bookings': '/api/bookings.ts',
+    '/api/checkout': '/api/checkout.ts',
+    '/api/paymongo-webhook': '/api/paymongo-webhook.ts',
     '/api/inquiries': '/api/inquiries.ts',
     '/api/portal': '/api/portal.ts',
     '/api/admin': '/api/admin.ts',

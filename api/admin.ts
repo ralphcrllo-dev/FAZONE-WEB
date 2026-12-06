@@ -22,10 +22,12 @@ import {
 
 const VALID_STATUSES: readonly BookingRecordStatus[] = [
   "PENDING_VERIFICATION",
+  "PENDING_PAYMENT",
   "PAID_CONFIRMED",
   "CASH_HOLD",
   "CHECKED_IN",
   "CANCELLED",
+  "EXPIRED",
 ] as const;
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {

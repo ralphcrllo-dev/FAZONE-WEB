@@ -15,10 +15,38 @@ import { normalizePhoneLast4, type ValidatedBookingInput, type ValidatedInquiryI
 
 export type BookingRecordStatus =
   | "PENDING_VERIFICATION"
+  | "PENDING_PAYMENT"
   | "PAID_CONFIRMED"
   | "CASH_HOLD"
   | "CHECKED_IN"
-  | "CANCELLED";
+  | "CANCELLED"
+  | "EXPIRED";
+
+export const CHECKOUT_HOLD_TTL_MS = 25 * 60 * 1000;
+
+export function isBookingEntitled(booking: Pick<BookingRecord, "status">): boolean {
+  return booking.status === "PAID_CONFIRMED" || booking.status === "CHECKED_IN";
+}
+
+function isCheckoutHoldExpired(isoTs: string | null | undefined): boolean {
+  if (!isoTs) return false;
+  const parsed = Date.parse(isoTs);
+  if (!Number.isFinite(parsed)) return false;
+  return Date.now() - parsed > CHECKOUT_HOLD_TTL_MS;
+}
+
+export function isPendingBookingExpired(booking: {
+  status: BookingRecordStatus;
+  expiresAt?: string | null;
+  createdAt: string;
+}): boolean {
+  if (booking.status !== "PENDING_PAYMENT") return false;
+  if (booking.expiresAt) {
+    const exp = Date.parse(booking.expiresAt);
+    if (Number.isFinite(exp)) return Date.now() > exp;
+  }
+  return isCheckoutHoldExpired(booking.createdAt);
+}
 
 export interface BookingRecord {
   id: string;
@@ -53,6 +81,11 @@ export interface BookingRecord {
   completedDrills: string[];
   activePainTrackId: PainTrackId;
   morningPainScore: number;
+  paymongoCheckoutId?: string | null;
+  paymongoPaymentId?: string | null;
+  paidAt?: string | null;
+  expiresAt?: string | null;
+  webhookEventId?: string | null;
   createdAt: string;
 }
 
@@ -280,6 +313,11 @@ interface SbBookingRow {
   completed_drills: string[] | null;
   active_pain_track: PainTrackId;
   morning_pain_score: number;
+  paymongo_checkout_id?: string | null;
+  paymongo_payment_id?: string | null;
+  paid_at?: string | null;
+  expires_at?: string | null;
+  webhook_event_id?: string | null;
   created_at: string;
 }
 
@@ -317,6 +355,11 @@ function mapSbBooking(r: SbBookingRow): BookingRecord {
     completedDrills: Array.isArray(r.completed_drills) ? r.completed_drills : [],
     activePainTrackId: r.active_pain_track || "healthy",
     morningPainScore: Number(r.morning_pain_score || 0),
+    paymongoCheckoutId: r.paymongo_checkout_id ?? null,
+    paymongoPaymentId: r.paymongo_payment_id ?? null,
+    paidAt: r.paid_at ?? null,
+    expiresAt: r.expires_at ?? null,
+    webhookEventId: r.webhook_event_id ?? null,
     createdAt: r.created_at,
   };
 }
@@ -344,17 +387,25 @@ export async function getPublicSlotAvailability(
     if (getSupabaseConfig()) {
       await syncCatalogProgramsToSupabase().catch(() => {});
       const qs = new URLSearchParams({
-        select: "slot_time,program_id",
+        select: "slot_time,program_id,status,created_at",
         slot_date: `eq.${dateIso}`,
-        status: "neq.CANCELLED",
+        status: "not.in.(CANCELLED,EXPIRED)",
       });
-      const rows = await sbFetch<{ slot_time: string; program_id: ProgramId }[]>(`bookings?${qs.toString()}`);
+      const rows = await sbFetch<
+        { slot_time: string; program_id: ProgramId; status: BookingRecordStatus; created_at: string }[]
+      >(`bookings?${qs.toString()}`);
       for (const row of rows) {
+        if (row.status === "PENDING_PAYMENT" && isCheckoutHoldExpired(row.created_at)) continue;
         appendSlotRow(row.slot_time, row.program_id);
       }
     } else {
       for (const b of memBookings) {
-        if (b.date === dateIso && b.status !== "CANCELLED") {
+        if (
+          b.date === dateIso &&
+          b.status !== "CANCELLED" &&
+          b.status !== "EXPIRED" &&
+          !isPendingBookingExpired(b)
+        ) {
           appendSlotRow(b.time, b.programId);
         }
       }
@@ -405,7 +456,8 @@ export async function getPublicSlotAvailability(
 }
 
 export async function createBookingRecord(
-  input: ValidatedBookingInput
+  input: ValidatedBookingInput,
+  mode: "manual" | "paymongo" = "manual"
 ): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
   const prog = findCatalogProgram(input.programId);
   if (!prog) {
@@ -428,13 +480,20 @@ export async function createBookingRecord(
 
   const fees = computeCatalogFees(input.programId, input.method);
   const bookingNumber = makeBookingNumber(input.date);
-  const status: BookingRecordStatus = input.method === "cash" ? "CASH_HOLD" : "PENDING_VERIFICATION";
+  const status: BookingRecordStatus =
+    mode === "paymongo" && input.method !== "cash"
+      ? "PENDING_PAYMENT"
+      : input.method === "cash"
+        ? "CASH_HOLD"
+        : "PENDING_VERIFICATION";
+  const expiresAtIso =
+    status === "PENDING_PAYMENT" ? new Date(Date.now() + CHECKOUT_HOLD_TTL_MS).toISOString() : null;
 
   if (getSupabaseConfig()) {
     await syncCatalogProgramsToSupabase().catch(() => {});
-    const payload = {
+    const payload: Record<string, unknown> = {
       booking_number: bookingNumber,
-      payment_reference: input.paymentReference,
+      payment_reference: input.paymentReference || (status === "PENDING_PAYMENT" ? "PAYMONGO_PENDING" : ""),
       program_id: prog.id,
       program_name: prog.name,
       slot_date: input.date,
@@ -464,6 +523,7 @@ export async function createBookingRecord(
       completed_drills: [],
       active_pain_track: "healthy",
       morning_pain_score: 0,
+      ...(expiresAtIso ? { expires_at: expiresAtIso } : {}),
     };
 
     const inserted = await sbFetch<SbBookingRow[]>("bookings", {
@@ -496,7 +556,7 @@ export async function createBookingRecord(
   const record: BookingRecord = {
     id: `bk-${Date.now()}-${randomBytes(2).toString("hex")}`,
     bookingNumber,
-    paymentReference: input.paymentReference,
+    paymentReference: input.paymentReference || (status === "PENDING_PAYMENT" ? "PAYMONGO_PENDING" : ""),
     programId: prog.id,
     programName: prog.name,
     date: input.date,
@@ -526,7 +586,8 @@ export async function createBookingRecord(
     completedDrills: [],
     activePainTrackId: "healthy",
     morningPainScore: 0,
-    createdAt: formatManilaTimestamp(),
+    ...(expiresAtIso ? { expiresAt: expiresAtIso } : {}),
+    createdAt: new Date().toISOString(),
   };
 
   memBookings.unshift(record);
@@ -638,6 +699,27 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
   const booking = await findVerifiedBooking(bookingNumber, contactVerify);
   if (!booking) return null;
 
+  const portalEntitled = isBookingEntitled(booking);
+  const portalNotice = portalEntitled
+    ? undefined
+    : booking.status === "CANCELLED" || booking.status === "EXPIRED"
+      ? "This booking is inactive. Submit a new booking to unlock portal features."
+      : booking.status === "PENDING_PAYMENT"
+        ? "Awaiting online checkout completion. Complete PayMongo checkout to activate your portal."
+        : booking.status === "CASH_HOLD"
+          ? "Court slot held for cash payment at check-in. Full digital portal tools unlock once marked Paid or Checked In."
+          : "Payment verification pending. Coach confirmation (or PayMongo settlement) unlocks 8-Week drills, jump logs, and video review.";
+
+  if (!portalEntitled) {
+    return {
+      booking,
+      portalEntitled: false,
+      portalNotice,
+      jumpLogs: [],
+      videoSubmissions: [],
+    };
+  }
+
   if (getSupabaseConfig()) {
     const logQs = new URLSearchParams({
       select: "*",
@@ -680,6 +762,7 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
 
     return {
       booking,
+      portalEntitled: true,
       jumpLogs: logsRaw.map((l) => ({
         id: l.id,
         bookingNumber: l.booking_number,
@@ -707,9 +790,28 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
 
   return {
     booking,
+    portalEntitled: true,
     jumpLogs: memJumpLogs.filter((l) => l.bookingNumber === booking.bookingNumber),
     videoSubmissions: memVideos.filter((v) => v.bookingNumber === booking.bookingNumber),
   };
+}
+
+export async function findEntitledBooking(
+  bookingNumber: string,
+  contactVerify: string
+): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
+  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
+  if (!booking) {
+    return { ok: false, status: 404, error: "Unauthorized ticket verification." };
+  }
+  if (!isBookingEntitled(booking)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Payment verification required before editing drills, pain scores, jump logs, or video reviews.",
+    };
+  }
+  return { ok: true, booking };
 }
 
 export async function updateAthleteDrillOrPain(
@@ -721,8 +823,9 @@ export async function updateAthleteDrillOrPain(
     activePainTrackId?: PainTrackId;
   }
 ) {
-  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
-  if (!booking) return null;
+  const bookingCheck = await findEntitledBooking(bookingNumber, contactVerify);
+  if (!bookingCheck.ok) return bookingCheck;
+  const booking = bookingCheck.booking;
 
   let nextDrills = [...booking.completedDrills];
   if (patch.toggleDrillId) {
@@ -762,7 +865,11 @@ export async function updateAthleteDrillOrPain(
     booking.activePainTrackId = nextTrack;
   }
 
-  return lookupAthletePortalData(bookingNumber, contactVerify);
+  const refreshed = await lookupAthletePortalData(bookingNumber, contactVerify);
+  if (!refreshed) {
+    return { ok: false as const, status: 404, error: "Unauthorized ticket verification." };
+  }
+  return { ok: true as const, data: refreshed };
 }
 
 export async function addVerifiedAthleteVideo(
@@ -772,8 +879,9 @@ export async function addVerifiedAthleteVideo(
   videoUrlOrNote: string,
   coachId: CoachId
 ) {
-  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
-  if (!booking) return null;
+  const bookingCheck = await findEntitledBooking(bookingNumber, contactVerify);
+  if (!bookingCheck.ok) return bookingCheck;
+  const booking = bookingCheck.booking;
 
   const feedback = "Queued for technique review. Check back after coach notes update.";
   if (getSupabaseConfig()) {
@@ -804,7 +912,11 @@ export async function addVerifiedAthleteVideo(
     });
   }
 
-  return lookupAthletePortalData(bookingNumber, contactVerify);
+  const refreshed = await lookupAthletePortalData(bookingNumber, contactVerify);
+  if (!refreshed) {
+    return { ok: false as const, status: 404, error: "Unauthorized ticket verification." };
+  }
+  return { ok: true as const, data: refreshed };
 }
 
 export async function addJumpLogForBooking(entry: {
@@ -814,10 +926,12 @@ export async function addJumpLogForBooking(entry: {
   coachId: CoachId;
   coachNote: string;
   verifiedByContact?: string;
-}) {
+}): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   let target: BookingRecord | null = null;
   if (entry.verifiedByContact !== undefined) {
-    target = await findVerifiedBooking(entry.bookingNumber, entry.verifiedByContact);
+    const check = await findEntitledBooking(entry.bookingNumber, entry.verifiedByContact);
+    if (!check.ok) return check;
+    target = check.booking;
   } else if (getSupabaseConfig()) {
     const qs = new URLSearchParams({ select: "*", booking_number: `eq.${entry.bookingNumber}`, limit: "1" });
     const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`);
@@ -826,7 +940,9 @@ export async function addJumpLogForBooking(entry: {
     target = memBookings.find((b) => b.bookingNumber === entry.bookingNumber) ?? null;
   }
 
-  if (!target) return null;
+  if (!target) {
+    return { ok: false, status: 404, error: "Booking ticket not found." };
+  }
 
   const reachCm = entry.standingReachCm ?? target.standingReachCm;
   const vert = Math.round(entry.verticalInches * 10) / 10;
@@ -876,7 +992,7 @@ export async function addJumpLogForBooking(entry: {
     target.standingReachCm = reachCm;
   }
 
-  return true;
+  return { ok: true };
 }
 
 export async function getAdminSnapshot() {
@@ -1038,4 +1154,142 @@ export async function adminReviewVideo(id: string, coachFeedback: string) {
   found.coachFeedback = coachFeedback;
   found.status = "REVIEWED";
   return true;
+}
+
+export async function attachPaymongoCheckout(bookingNumber: string, checkoutSessionId: string): Promise<void> {
+  const cleanNum = bookingNumber.trim().toUpperCase();
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ booking_number: `eq.${cleanNum}` });
+    await sbFetch(`bookings?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({ paymongo_checkout_id: checkoutSessionId }),
+    });
+    return;
+  }
+  const found = memBookings.find((b) => b.bookingNumber.toUpperCase() === cleanNum);
+  if (found) {
+    found.paymongoCheckoutId = checkoutSessionId;
+  }
+}
+
+export async function findBookingByNumberOrCheckout(
+  bookingNumber: string | null,
+  checkoutSessionId: string | null
+): Promise<BookingRecord | null> {
+  const cleanNum = bookingNumber?.trim().toUpperCase() || null;
+  const cleanCheckout = checkoutSessionId?.trim() || null;
+  if (!cleanNum && !cleanCheckout) return null;
+
+  if (getSupabaseConfig()) {
+    if (cleanNum) {
+      const qs = new URLSearchParams({ select: "*", booking_number: `eq.${cleanNum}`, limit: "1" });
+      const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`);
+      if (rows[0]) return mapSbBooking(rows[0]);
+    }
+    if (cleanCheckout) {
+      const qs = new URLSearchParams({ select: "*", paymongo_checkout_id: `eq.${cleanCheckout}`, limit: "1" });
+      const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`);
+      if (rows[0]) return mapSbBooking(rows[0]);
+    }
+    return null;
+  }
+
+  return (
+    memBookings.find(
+      (b) =>
+        (cleanNum && b.bookingNumber.toUpperCase() === cleanNum) ||
+        (cleanCheckout && b.paymongoCheckoutId === cleanCheckout)
+    ) ?? null
+  );
+}
+
+export async function markBookingPaidFromGateway(input: {
+  bookingNumber: string | null;
+  checkoutSessionId: string | null;
+  paymentId: string | null;
+  eventId: string | null;
+  paidAmountCentavos: number | null;
+}): Promise<
+  { ok: true; booking: BookingRecord; alreadyPaid: boolean } | { ok: false; status: number; error: string }
+> {
+  const found = await findBookingByNumberOrCheckout(input.bookingNumber, input.checkoutSessionId);
+  if (!found) {
+    return { ok: false, status: 404, error: "Matching booking was not found." };
+  }
+
+  const expectedCentavos = Math.round(found.totalAmountPhp * 100);
+  if (input.paidAmountCentavos !== null && input.paidAmountCentavos < expectedCentavos) {
+    return { ok: false, status: 400, error: "Paid amount is lower than the booking total." };
+  }
+
+  if (isBookingEntitled(found) || (input.eventId && found.webhookEventId === input.eventId)) {
+    return { ok: true, booking: found, alreadyPaid: true };
+  }
+
+  const paidAtIso = new Date().toISOString();
+  const nextRef = input.paymentId || found.paymentReference || input.checkoutSessionId || "PAYMONGO_PAID";
+
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${found.id}` });
+    const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        status: "PAID_CONFIRMED",
+        payment_reference: nextRef,
+        ...(input.checkoutSessionId ? { paymongo_checkout_id: input.checkoutSessionId } : {}),
+        ...(input.paymentId ? { paymongo_payment_id: input.paymentId } : {}),
+        ...(input.eventId ? { webhook_event_id: input.eventId } : {}),
+        paid_at: paidAtIso,
+      }),
+    });
+    return {
+      ok: true,
+      booking: rows[0]
+        ? mapSbBooking(rows[0])
+        : {
+            ...found,
+            status: "PAID_CONFIRMED",
+            paymentReference: nextRef,
+            paymongoCheckoutId: input.checkoutSessionId ?? found.paymongoCheckoutId ?? null,
+            paymongoPaymentId: input.paymentId ?? found.paymongoPaymentId ?? null,
+            webhookEventId: input.eventId ?? found.webhookEventId ?? null,
+            paidAt: paidAtIso,
+          },
+      alreadyPaid: false,
+    };
+  }
+
+  found.status = "PAID_CONFIRMED";
+  found.paymentReference = nextRef;
+  if (input.checkoutSessionId) found.paymongoCheckoutId = input.checkoutSessionId;
+  if (input.paymentId) found.paymongoPaymentId = input.paymentId;
+  if (input.eventId) found.webhookEventId = input.eventId;
+  found.paidAt = paidAtIso;
+  return { ok: true, booking: found, alreadyPaid: false };
+}
+
+export async function markBookingExpiredOrCancelled(
+  bookingNumber: string | null,
+  checkoutSessionId: string | null,
+  nextStatus: "EXPIRED" | "CANCELLED" = "EXPIRED"
+): Promise<BookingRecord | null> {
+  const found = await findBookingByNumberOrCheckout(bookingNumber, checkoutSessionId);
+  if (!found) return null;
+  if (isBookingEntitled(found)) return found;
+  if (nextStatus === "EXPIRED" && found.status !== "PENDING_PAYMENT") return found;
+  if (found.status === nextStatus) return found;
+
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${found.id}` });
+    const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    return rows[0] ? mapSbBooking(rows[0]) : { ...found, status: nextStatus };
+  }
+
+  found.status = nextStatus;
+  return found;
 }

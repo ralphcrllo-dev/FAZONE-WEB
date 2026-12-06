@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-const MAX_BODY_BYTES = 32 * 1024; // 32 KB strict cap blocks payload flood DoS
+const DEFAULT_MAX_BODY_BYTES = 32 * 1024; // 32 KB strict cap blocks payload flood DoS
 
 export type ApiRequest = IncomingMessage & {
   body?: unknown;
@@ -40,12 +40,21 @@ export function getQueryMap(req: ApiRequest): URLSearchParams {
   return params;
 }
 
-export async function readJsonBody(req: ApiRequest): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
-  if (req.body !== undefined) {
-    if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
-      return { ok: true, data: req.body as Record<string, unknown> };
+export async function readRawBody(
+  req: ApiRequest,
+  maxBytes = DEFAULT_MAX_BODY_BYTES
+): Promise<{ ok: true; raw: string } | { ok: false; error: string }> {
+  if (typeof req.body === "string") {
+    if (Buffer.byteLength(req.body, "utf8") > maxBytes) {
+      return { ok: false, error: `Payload exceeds ${Math.round(maxBytes / 1024)} KB limit.` };
     }
-    return { ok: false, error: "Request body must be a JSON object." };
+    return { ok: true, raw: req.body };
+  }
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.byteLength > maxBytes) {
+      return { ok: false, error: `Payload exceeds ${Math.round(maxBytes / 1024)} KB limit.` };
+    }
+    return { ok: true, raw: req.body.toString("utf8") };
   }
 
   return new Promise((resolve) => {
@@ -56,9 +65,9 @@ export async function readJsonBody(req: ApiRequest): Promise<{ ok: true; data: R
     req.on("data", (chunk: Buffer) => {
       if (settled) return;
       totalBytes += chunk.length;
-      if (totalBytes > MAX_BODY_BYTES) {
+      if (totalBytes > maxBytes) {
         settled = true;
-        resolve({ ok: false, error: "Payload exceeds 32 KB limit." });
+        resolve({ ok: false, error: `Payload exceeds ${Math.round(maxBytes / 1024)} KB limit.` });
         req.destroy();
         return;
       }
@@ -68,21 +77,7 @@ export async function readJsonBody(req: ApiRequest): Promise<{ ok: true; data: R
     req.on("end", () => {
       if (settled) return;
       settled = true;
-      const raw = Buffer.concat(chunks).toString("utf8").trim();
-      if (!raw) {
-        resolve({ ok: false, error: "Empty request body." });
-        return;
-      }
-      try {
-        const parsed: unknown = JSON.parse(raw);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          resolve({ ok: false, error: "Expected JSON object." });
-          return;
-        }
-        resolve({ ok: true, data: parsed as Record<string, unknown> });
-      } catch {
-        resolve({ ok: false, error: "Malformed JSON body." });
-      }
+      resolve({ ok: true, raw: Buffer.concat(chunks).toString("utf8") });
     });
 
     req.on("error", () => {
@@ -91,6 +86,32 @@ export async function readJsonBody(req: ApiRequest): Promise<{ ok: true; data: R
       resolve({ ok: false, error: "Failed to read request body." });
     });
   });
+}
+
+export async function readJsonBody(req: ApiRequest): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
+  if (req.body !== undefined && typeof req.body !== "string" && !Buffer.isBuffer(req.body)) {
+    if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+      return { ok: true, data: req.body as Record<string, unknown> };
+    }
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+
+  const rawRes = await readRawBody(req, DEFAULT_MAX_BODY_BYTES);
+  if (!rawRes.ok) return rawRes;
+
+  const raw = rawRes.raw.trim();
+  if (!raw) {
+    return { ok: false, error: "Empty request body." };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, error: "Expected JSON object." };
+    }
+    return { ok: true, data: parsed as Record<string, unknown> };
+  } catch {
+    return { ok: false, error: "Malformed JSON body." };
+  }
 }
 
 export function sendJson(res: ApiResponse, statusCode: number, payload: unknown, extraHeaders?: Record<string, string>) {

@@ -110,4 +110,56 @@ export const QR_CONFIG = {
   imagePath: "/assets/fa-zone-qrph.png",
   accountName: import.meta.env.VITE_QR_ACCOUNT_NAME?.trim() || "FA Zone Official Merchant",
   accountNumber: import.meta.env.VITE_QR_ACCOUNT_NUMBER?.trim() || "",
+  gcashName: import.meta.env.VITE_GCASH_NAME?.trim() || "",
+  gcashNumber: import.meta.env.VITE_GCASH_NUMBER?.trim() || "",
+  mayaName: import.meta.env.VITE_MAYA_NAME?.trim() || "",
+  mayaNumber: import.meta.env.VITE_MAYA_NUMBER?.trim() || "",
+  bankName: import.meta.env.VITE_BANK_NAME?.trim() || "InstaPay / Bank Transfer",
+  bankAccountName: import.meta.env.VITE_BANK_ACCOUNT_NAME?.trim() || "",
+  bankAccountNumber: import.meta.env.VITE_BANK_ACCOUNT_NUMBER?.trim() || "",
 };
+
+export interface ManualTransferDetails {
+  channelLabel: string;
+  accountName: string;
+  accountNumber: string;
+  imagePath: string;
+}
+
+export function getManualTransferDetails(
+  methodId: "qrph" | "gcash" | "maya" | "dob"
+): ManualTransferDetails {
+  const defaultName = QR_CONFIG.accountName;
+  const defaultNumber = QR_CONFIG.accountNumber;
+
+  if (methodId === "gcash") {
+    return {
+      channelLabel: "GCash",
+      accountName: QR_CONFIG.gcashName || defaultName,
+      accountNumber: QR_CONFIG.gcashNumber || defaultNumber,
+      imagePath: QR_CONFIG.imagePath,
+    };
+  }
+  if (methodId === "maya") {
+    return {
+      channelLabel: "Maya",
+      accountName: QR_CONFIG.mayaName || defaultName,
+      accountNumber: QR_CONFIG.mayaNumber || defaultNumber,
+      imagePath: QR_CONFIG.imagePath,
+    };
+  }
+  if (methodId === "dob") {
+    return {
+      channelLabel: QR_CONFIG.bankName,
+      accountName: QR_CONFIG.bankAccountName || defaultName,
+      accountNumber: QR_CONFIG.bankAccountNumber || defaultNumber,
+      imagePath: QR_CONFIG.imagePath,
+    };
+  }
+  return {
+    channelLabel: "QR Ph (Any PH Bank or E-Wallet)",
+    accountName: defaultName,
+    accountNumber: defaultNumber,
+    imagePath: QR_CONFIG.imagePath,
+  };
+}

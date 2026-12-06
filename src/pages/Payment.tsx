@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon, type IconName } from "../components/Icons";
 import TurnstileWidget from "../components/TurnstileWidget";
-import { MESSENGER_URL, QR_CONFIG } from "../config";
+import { getManualTransferDetails, MESSENGER_URL, QR_CONFIG } from "../config";
 import {
   type BookingState,
   DEFAULT_PAY_METHOD,
@@ -16,8 +16,12 @@ import {
   peso,
   SOURCE_CHANNELS,
 } from "../data";
-import { createBookingOnServer } from "../lib/api";
-import type { Route } from "../router";
+import {
+  createBookingOnServer,
+  createPaymongoCheckoutOnServer,
+  fetchHealthStatus,
+} from "../lib/api";
+import { parseHashParams, type Route } from "../router";
 import { saveOwnSessionTicket } from "../store";
 
 const METHOD_BADGES: Record<PayMethodId, { text: string; bg: string; fg: string }> = {
@@ -46,13 +50,36 @@ export default function Payment({
   const [processing, setProcessing] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [qrImageMissing, setQrImageMissing] = useState(false);
+  const [copiedAccount, setCopiedAccount] = useState(false);
+  const [paymentMode, setPaymentMode] = useState<"manual" | "paymongo">(
+    import.meta.env.VITE_PAYMENT_MODE?.trim().toLowerCase() === "paymongo" ? "paymongo" : "manual"
+  );
+
+  const hashParams = parseHashParams();
+  const cancelledCode = hashParams.cancelled?.trim().toUpperCase() || "";
+
+  useEffect(() => {
+    let active = true;
+    fetchHealthStatus()
+      .then((health) => {
+        if (active && health?.paymentMode) {
+          setPaymentMode(health.paymentMode);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const program = getProgram(booking.programId);
   const isDigitalOnly = program?.mode === "DIGITAL_PROGRAM";
   const isCourtRental = isCourtRentalMode(program?.mode);
 
-  // Available payment methods: disallow cash holds on Digital-only programs
-  const availableMethods = PAY_METHODS.filter((m) => !(isDigitalOnly && m.id === "cash"));
+  // Available payment methods: disallow cash holds on Digital-only programs, and hide card rail unless PayMongo is active
+  const availableMethods = PAY_METHODS.filter(
+    (m) => !(isDigitalOnly && m.id === "cash") && !(paymentMode !== "paymongo" && m.id === "card")
+  );
   const activeMethodId: PayMethodId =
     booking.method && availableMethods.some((m) => m.id === booking.method)
       ? booking.method
@@ -65,10 +92,14 @@ export default function Payment({
     SOURCE_CHANNELS.find((c) => c.id === booking.athlete.sourceChannel) ?? DEFAULT_SOURCE_CHANNEL;
 
   useEffect(() => {
-    if (!booking.method || (isDigitalOnly && booking.method === "cash")) {
+    if (
+      !booking.method ||
+      (isDigitalOnly && booking.method === "cash") ||
+      (paymentMode !== "paymongo" && booking.method === "card")
+    ) {
       update({ method: "qrph" });
     }
-  }, [booking.method, isDigitalOnly, update]);
+  }, [booking.method, isDigitalOnly, paymentMode, update]);
 
   // Require completed booking & profile before checkout (blocks direct URL bypass)
   const hasCompleteAthlete =
@@ -103,28 +134,48 @@ export default function Payment({
   }
 
   const isCash = method.id === "cash";
+  const isPaymongoOnline = paymentMode === "paymongo" && !isCash;
+  const transferDetails =
+    !isPaymongoOnline && method.id !== "cash" && method.id !== "card"
+      ? getManualTransferDetails(method.id)
+      : null;
+
   const ctaLabel = isCash
     ? `Lock front desk cash hold · ${peso(fees.total)}`
-    : `Submit booking & payment reference · ${peso(fees.total)}`;
+    : isPaymongoOnline
+      ? `Proceed to ${method.name} Checkout · ${peso(fees.total)}`
+      : `Submit booking & payment reference · ${peso(fees.total)}`;
+
+  const copyAccountNumber = (val: string) => {
+    if (!navigator.clipboard || !val) return;
+    navigator.clipboard
+      .writeText(val)
+      .then(() => {
+        setCopiedAccount(true);
+        window.setTimeout(() => setCopiedAccount(false), 1800);
+      })
+      .catch(() => {});
+  };
 
   const submitCheckout = async () => {
     if (processing) return;
     setSubmitError(null);
 
-    if (!isCash && booking.paymentReference.trim().length < 4) {
-      setSubmitError("Enter the payment Reference Number from your QR Ph, GCash, Maya, or bank transfer receipt.");
+    if (!isCash && !isPaymongoOnline && booking.paymentReference.trim().length < 6) {
+      setSubmitError(
+        "Enter the payment Reference Number from your QR Ph, GCash, Maya, or bank transfer receipt (at least 6 characters)."
+      );
       return;
     }
 
     setProcessing(true);
     try {
-      const { booking: created } = await createBookingOnServer({
+      const basePayload = {
         programId: program.id,
         date: booking.date,
         time: booking.time,
         coachId: isCourtRental ? program.defaultCoachId : booking.athlete.coachId || program.defaultCoachId,
         method: method.id,
-        paymentReference: isCash ? "CASH_HOLD_FRONT_DESK" : booking.paymentReference.trim(),
         fullName: booking.athlete.fullName.trim(),
         age: Number(booking.athlete.age),
         guardianConsent: booking.athlete.guardianConsent,
@@ -147,11 +198,29 @@ export default function Payment({
         _hp: honeypot,
         _startedAt: formStartedAt,
         turnstileToken,
+      };
+
+      if (isPaymongoOnline) {
+        const res = await createPaymongoCheckoutOnServer({
+          ...basePayload,
+          paymentReference: "",
+        });
+        saveOwnSessionTicket(res.booking, booking.athlete.email.trim());
+        update({ bookingNumber: res.booking.bookingNumber, method: res.booking.paymentMethod });
+        window.location.assign(res.checkoutUrl);
+        return;
+      }
+
+      const { booking: created, ticketToken } = await createBookingOnServer({
+        ...basePayload,
+        paymentReference: isCash ? "CASH_HOLD_FRONT_DESK" : booking.paymentReference.trim(),
       });
 
       saveOwnSessionTicket(created, booking.athlete.email.trim());
       update({ bookingNumber: created.bookingNumber, method: created.paymentMethod });
-      go("success", `booking=${encodeURIComponent(created.bookingNumber)}`);
+      const q = [`booking=${encodeURIComponent(created.bookingNumber)}`];
+      if (ticketToken) q.push(`token=${encodeURIComponent(ticketToken)}`);
+      go("success", q.join("&"));
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Could not complete your booking right now.");
     } finally {
@@ -183,9 +252,28 @@ export default function Payment({
           </h1>
           <p className="flow-sub" style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
             <Icon name="shield" size={16} />
-            Zero gateway surcharge on QR Ph, GCash, Maya, and Philippine bank transfers.
+            {paymentMode === "paymongo"
+              ? "Verified PayMongo Checkout · Zero gateway surcharge on QR Ph, GCash, Maya, and Philippine bank transfers."
+              : "Zero gateway surcharge on QR Ph, GCash, Maya, and Philippine bank transfers."}
           </p>
         </div>
+
+        {cancelledCode && (
+          <div
+            role="status"
+            style={{
+              marginBottom: "1.15rem",
+              padding: "0.9rem 1.05rem",
+              borderRadius: "var(--fa-radius-card)",
+              border: "1px solid rgba(245, 158, 11, 0.55)",
+              background: "rgba(245, 158, 11, 0.08)",
+              color: "#fbbf24",
+              fontSize: "0.88rem",
+            }}
+          >
+            PayMongo checkout for reservation <strong>{cancelledCode}</strong> was exited before completion. Choose a payment method and try again when ready.
+          </div>
+        )}
 
         <div className="pay-layout">
           <div className="pay-col">
@@ -244,7 +332,32 @@ export default function Payment({
               })}
             </div>
 
-            {!isCash ? (
+            {isPaymongoOnline ? (
+              <div
+                aria-live="polite"
+                style={{
+                  padding: "1.35rem",
+                  borderRadius: "var(--fa-radius-card)",
+                  border: "1px solid var(--fa-border-strong)",
+                  background: "var(--fa-surface)",
+                  display: "grid",
+                  gap: "0.85rem",
+                }}
+              >
+                <div style={{ display: "grid", gap: "0.25rem" }}>
+                  <span style={{ fontSize: "0.75rem", color: "var(--fa-green)", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                    PayMongo Hosted Checkout · {peso(fees.total)}
+                  </span>
+                  <strong style={{ fontSize: "1.02rem" }}>{method.name}</strong>
+                </div>
+                <p className="muted" style={{ margin: 0, fontSize: "0.88rem", lineHeight: 1.55 }}>
+                  Clicking the checkout button creates a 25-minute reservation hold and redirects you to PayMongo Checkout for {method.name}. Your booking pass and Athlete Portal activate as soon as payment completes.
+                </p>
+                <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--fa-text-muted)" }}>
+                  Zero manual reference upload needed on PayMongo rails.
+                </p>
+              </div>
+            ) : !isCash ? (
               <div
                 aria-live="polite"
                 style={{
@@ -260,7 +373,9 @@ export default function Payment({
                   <span style={{ fontSize: "0.75rem", color: "var(--fa-green)", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>
                     Transfer exact amount: {peso(fees.total)}
                   </span>
-                  <strong style={{ fontSize: "1.02rem" }}>{method.name}</strong>
+                  <strong style={{ fontSize: "1.02rem" }}>
+                    {transferDetails ? transferDetails.channelLabel : method.name}
+                  </strong>
                 </div>
 
                 <div
@@ -285,7 +400,7 @@ export default function Payment({
                   >
                     {!qrImageMissing ? (
                       <img
-                        src={QR_CONFIG.imagePath}
+                        src={transferDetails?.imagePath ?? QR_CONFIG.imagePath}
                         alt="FA Zone Official QR Ph Merchant Code"
                         onError={() => setQrImageMissing(true)}
                         style={{
@@ -298,18 +413,40 @@ export default function Payment({
                         }}
                       />
                     ) : (
-                      <div style={{ display: "grid", gap: "0.5rem", justifyItems: "center", paddingBlock: "0.6rem" }}>
-                        <Icon name="qr" size={38} />
-                        <strong style={{ fontSize: "0.95rem" }}>{QR_CONFIG.accountName}</strong>
-                        {QR_CONFIG.accountNumber ? (
-                          <span style={{ fontFamily: "var(--fa-mono)", fontSize: "0.95rem", color: "var(--fa-green)" }}>
-                            {QR_CONFIG.accountNumber}
+                      <Icon name="qr" size={38} />
+                    )}
+
+                    <div style={{ display: "grid", gap: "0.35rem", justifyItems: "center", width: "100%" }}>
+                      <strong style={{ fontSize: "0.92rem" }}>
+                        {transferDetails?.accountName ?? QR_CONFIG.accountName}
+                      </strong>
+                      {transferDetails?.accountNumber ? (
+                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: "0.45rem" }}>
+                          <span
+                            style={{
+                              fontFamily: "var(--fa-mono)",
+                              fontSize: "0.92rem",
+                              color: "var(--fa-green)",
+                              overflowWrap: "anywhere",
+                            }}
+                          >
+                            {transferDetails.accountNumber}
                           </span>
-                        ) : (
-                          <p className="muted" style={{ fontSize: "0.82rem", lineHeight: 1.5 }}>
-                            Request our active QR Ph / GCash merchant code on Messenger or send a transfer confirmation screenshot right after submitting.
-                          </p>
-                        )}
+                          <button
+                            type="button"
+                            className="fa-btn fa-btn--ghost fa-btn--small"
+                            onClick={() => copyAccountNumber(transferDetails.accountNumber)}
+                          >
+                            <Icon name="copy" size={14} />
+                            {copiedAccount ? "Copied" : "Copy account"}
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="muted" style={{ margin: 0, fontSize: "0.8rem", lineHeight: 1.5 }}>
+                          Scan QR Ph above or request our active {transferDetails?.channelLabel || method.name} number on Messenger before transferring.
+                        </p>
+                      )}
+                      {qrImageMissing && (
                         <a
                           href={MESSENGER_URL}
                           target="_blank"
@@ -318,8 +455,8 @@ export default function Payment({
                         >
                           <Icon name={"messenger" as IconName} size={16} /> Message for QR / Send Proof
                         </a>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
 
                   <div style={{ display: "grid", gap: "0.85rem" }}>
@@ -352,7 +489,7 @@ export default function Payment({
                         }}
                       />
                       <p className="field-hint">
-                        Coaches match this reference against our merchant statement before unlocking your full booking pass.
+                        Coaches match this reference against our statement before unlocking your full training portal.
                       </p>
                     </div>
                   </div>
@@ -442,7 +579,7 @@ export default function Payment({
               disabled={processing}
               onClick={submitCheckout}
             >
-              {processing ? "Saving booking..." : ctaLabel}
+              {processing ? (isPaymongoOnline ? "Opening PayMongo..." : "Saving booking...") : ctaLabel}
             </button>
           </aside>
         </div>

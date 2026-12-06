@@ -209,7 +209,9 @@ export default function Admin({
 
   const confirmedBookings = bookings.filter((b) => b.status === "PAID_CONFIRMED" || b.status === "CHECKED_IN");
   const confirmedRevenuePhp = confirmedBookings.reduce((sum, b) => sum + b.totalAmountPhp, 0);
-  const pendingVerifications = bookings.filter((b) => b.status === "PENDING_VERIFICATION" || b.status === "CASH_HOLD");
+  const pendingVerifications = bookings.filter(
+    (b) => b.status === "PENDING_VERIFICATION" || b.status === "PENDING_PAYMENT" || b.status === "CASH_HOLD"
+  );
   const pendingAmountPhp = pendingVerifications.reduce((sum, b) => sum + b.totalAmountPhp, 0);
   const openInquiriesCount = inquiries.filter((i) => !i.resolved).length;
 
@@ -447,9 +449,17 @@ export default function Admin({
           }}
         >
           {TIME_SLOTS.map((slot) => {
-            const slotBookings = bookings.filter(
-              (b) => b.date === scheduleDate && b.time === slot && b.status !== "CANCELLED"
-            );
+            const slotBookings = bookings.filter((b) => {
+              if (b.date !== scheduleDate || b.time !== slot) return false;
+              if (b.status === "CANCELLED" || b.status === "EXPIRED") return false;
+              if (b.status === "PENDING_PAYMENT") {
+                const createdMs = Date.parse(b.createdAt);
+                if (Number.isFinite(createdMs) && Date.now() - createdMs > 25 * 60 * 1000) {
+                  return false;
+                }
+              }
+              return true;
+            });
             const rentalBooking = slotBookings.find((b) => isCourtRentalMode(BOOKING_PROGRAMS.find((p) => p.id === b.programId)?.mode));
             const firstBooking = slotBookings[0];
             const isOccupied = slotBookings.length > 0;
@@ -563,7 +573,7 @@ export default function Admin({
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
               <span className="muted" style={{ fontSize: "0.78rem", minWidth: "5rem" }}>Status:</span>
-              {(["ALL", "PENDING_VERIFICATION", "CASH_HOLD", "PAID_CONFIRMED", "CHECKED_IN", "CANCELLED"] as const).map((st) => (
+              {(["ALL", "PENDING_VERIFICATION", "PENDING_PAYMENT", "CASH_HOLD", "PAID_CONFIRMED", "CHECKED_IN", "CANCELLED", "EXPIRED"] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -607,7 +617,7 @@ export default function Admin({
                           className={`status-pill ${
                             b.status === "PAID_CONFIRMED" || b.status === "CHECKED_IN"
                               ? "status-pill--paid"
-                              : b.status === "CANCELLED"
+                              : b.status === "CANCELLED" || b.status === "EXPIRED"
                                 ? "status-pill--cancelled"
                                 : "status-pill--pending"
                           }`}
@@ -666,7 +676,7 @@ export default function Admin({
                     </div>
 
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", paddingTop: "0.5rem", borderTop: "1px solid var(--fa-border)" }}>
-                      {(b.status === "PENDING_VERIFICATION" || b.status === "CASH_HOLD") && (
+                      {(b.status === "PENDING_VERIFICATION" || b.status === "PENDING_PAYMENT" || b.status === "CASH_HOLD") && (
                         <button
                           type="button"
                           className="fa-btn fa-btn--primary fa-btn--small"
@@ -679,7 +689,7 @@ export default function Admin({
                         <button
                           type="button"
                           className="fa-btn fa-btn--ghost fa-btn--small"
-                          disabled={b.status === "CHECKED_IN" || b.status === "CANCELLED"}
+                          disabled={b.status === "CHECKED_IN" || b.status === "CANCELLED" || b.status === "EXPIRED"}
                           onClick={() => runAdminMutation({ action: "update_status", id: b.id, status: "CHECKED_IN" })}
                         >
                           Check in
@@ -688,7 +698,7 @@ export default function Admin({
                       <button
                         type="button"
                         className="fa-btn fa-btn--ghost fa-btn--danger-ghost fa-btn--small"
-                        disabled={b.status === "CANCELLED"}
+                        disabled={b.status === "CANCELLED" || b.status === "EXPIRED"}
                         onClick={() => runAdminMutation({ action: "update_status", id: b.id, status: "CANCELLED" })}
                       >
                         Cancel

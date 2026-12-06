@@ -11,10 +11,12 @@ import type {
 
 export type BookingRecordStatus =
   | "PENDING_VERIFICATION"
+  | "PENDING_PAYMENT"
   | "PAID_CONFIRMED"
   | "CASH_HOLD"
   | "CHECKED_IN"
-  | "CANCELLED";
+  | "CANCELLED"
+  | "EXPIRED";
 
 export interface BookingRecord {
   id: string;
@@ -100,6 +102,40 @@ export interface PortalDataResponse {
   booking: BookingRecord;
   jumpLogs: JumpLogRecord[];
   videoSubmissions: VideoSubmissionRecord[];
+  portalEntitled?: boolean;
+  portalNotice?: string;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  storageMode: "supabase" | "local_memory";
+  turnstileEnabled: boolean;
+  catalogProgramsCount: number;
+  paymentMode: "manual" | "paymongo";
+  paymongoRequested?: boolean;
+  paymongoConfigured?: boolean;
+  paymongoTestMode?: boolean;
+  paymongoWebhookConfigured?: boolean;
+}
+
+export interface BookingPassSummary {
+  bookingNumber: string;
+  programId: ProgramId;
+  programName: string;
+  date: string;
+  time: string;
+  coachId: CoachId;
+  paymentMethod: PayMethodId;
+  paymentReference: string;
+  totalAmountPhp: number;
+  status: BookingRecordStatus;
+  athleteName: string;
+  age: number;
+  sport: string;
+  takeoffStyle: string;
+  sourceChannel: SourceChannelId;
+  socialHandle: string;
+  portalEntitled: boolean;
 }
 
 export interface CatalogSyncSummary {
@@ -142,10 +178,38 @@ export async function fetchPublicSlots(dateIso: string, programId: ProgramId): P
   return apiJson<SlotAvailabilityResponse>(`/api/slots?${qs.toString()}`, { method: "GET" });
 }
 
-export async function createBookingOnServer(payload: Record<string, unknown>): Promise<{ booking: BookingRecord }> {
-  return apiJson<{ booking: BookingRecord }>("/api/bookings", {
+export async function fetchHealthStatus(): Promise<HealthResponse> {
+  return apiJson<HealthResponse>("/api/health", { method: "GET" });
+}
+
+export async function createBookingOnServer(
+  payload: Record<string, unknown>
+): Promise<{ booking: BookingRecord; ticketToken?: string | null }> {
+  return apiJson<{ booking: BookingRecord; ticketToken?: string | null }>("/api/bookings", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function createPaymongoCheckoutOnServer(payload: Record<string, unknown>): Promise<{
+  booking: BookingRecord;
+  ticketToken?: string | null;
+  checkoutSessionId: string;
+  checkoutUrl: string;
+}> {
+  return apiJson("/api/checkout", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchTicketStatus(
+  bookingNumber: string,
+  token: string
+): Promise<{ pass: BookingPassSummary }> {
+  const qs = new URLSearchParams({ bookingNumber, token });
+  return apiJson<{ pass: BookingPassSummary }>(`/api/bookings?${qs.toString()}`, {
+    method: "GET",
   });
 }
 

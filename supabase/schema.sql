@@ -46,17 +46,30 @@ create table if not exists public.bookings (
   fee_amount_php numeric(10,2) not null default 0,
   total_amount_php numeric(10,2) not null check (total_amount_php >= 0),
   status text not null default 'PENDING_VERIFICATION' check (
-    status in ('PENDING_VERIFICATION', 'PAID_CONFIRMED', 'CASH_HOLD', 'CHECKED_IN', 'CANCELLED', 'PENDING_PAYMENT', 'EXPIRED')
+    status in ('PENDING_VERIFICATION', 'PENDING_PAYMENT', 'PAID_CONFIRMED', 'CASH_HOLD', 'CHECKED_IN', 'CANCELLED', 'EXPIRED')
   ),
   completed_drills jsonb not null default '[]'::jsonb,
   active_pain_track text not null default 'healthy' check (active_pain_track in ('healthy', 'patellar', 'achilles')),
   morning_pain_score integer not null default 0 check (morning_pain_score between 0 and 10),
+  paymongo_checkout_id text,
+  paymongo_payment_id text,
+  paid_at timestamptz,
+  expires_at timestamptz,
+  webhook_event_id text,
   created_at timestamptz not null default now()
 );
 
 create index if not exists idx_bookings_slot_lookup
   on public.bookings (program_id, slot_date, slot_time)
-  where status <> 'CANCELLED';
+  where status not in ('CANCELLED', 'EXPIRED');
+
+create index if not exists idx_bookings_paymongo_checkout
+  on public.bookings (paymongo_checkout_id)
+  where paymongo_checkout_id is not null;
+
+create unique index if not exists idx_bookings_webhook_event
+  on public.bookings (webhook_event_id)
+  where webhook_event_id is not null;
 
 create table if not exists public.jump_logs (
   id uuid primary key default gen_random_uuid(),

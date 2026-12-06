@@ -1,5 +1,6 @@
-// Supabase Edge Function: create-paymongo-checkout
-// Creates a PayMongo Checkout Session with QR Ph (1.50% fee) & Direct Online Banking (0.80% / P15) prioritized.
+// Supabase Edge Function Reference: paymongo-checkout (v2 API)
+// Active production endpoints run on Vercel Serverless Functions in `api/checkout.ts` and `api/_lib/paymongo.ts`.
+// Supports 0% fee on QR Ph, GCash, Maya, and DOB, plus card gateway fee when enabled.
 
 export interface CheckoutRequestPayload {
   bookingNumber: string;
@@ -19,7 +20,7 @@ export interface CheckoutRequestPayload {
 
 const RAIL_MAP: Record<CheckoutRequestPayload["paymentMethod"], string[]> = {
   qrph: ["qrph"],
-  dob: ["dob", "dob_ubp"],
+  dob: ["dob"],
   maya: ["paymaya"],
   gcash: ["gcash"],
   card: ["card"],
@@ -42,12 +43,12 @@ export async function createPaymongoCheckoutSession(
     lineItems.push({
       currency: "PHP",
       amount: payload.feeAmountCentavos,
-      name: "PayMongo Gateway Processing Fee (Waived on QR Ph & Direct Bank)",
+      name: "Card Processing Fee (0% fee on QR Ph, GCash, Maya & DOB)",
       quantity: 1,
     });
   }
 
-  const response = await fetch("https://api.paymongo.com/v1/checkout_sessions", {
+  const response = await fetch("https://api.paymongo.com/v2/checkout_sessions", {
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -66,6 +67,7 @@ export async function createPaymongoCheckoutSession(
           show_description: true,
           show_line_items: true,
           description: `FA Zone Booking ${payload.bookingNumber} (${payload.programName})`,
+          reference_number: payload.bookingNumber,
           line_items: lineItems,
           payment_method_types: RAIL_MAP[payload.paymentMethod] ?? ["qrph"],
           success_url: payload.successUrl,

@@ -258,6 +258,19 @@ export const PAY_METHODS: PayMethod[] = [
     ],
   },
   {
+    id: "card",
+    name: "Credit or Debit Card (Visa / Mastercard)",
+    badge: "+3.5% + ₱15 Gateway Fee",
+    hint: "Instant checkout via PayMongo Hosted Checkout (requires active PayMongo gateway mode).",
+    athleteFeeRate: 0.035,
+    fixedFeePhp: 15,
+    steps: [
+      "Proceed to PayMongo Hosted Checkout on the next screen",
+      "Authorize with Visa or Mastercard via 3DS verification",
+      "Your booking pass and Athlete Portal activate right after PayMongo confirms",
+    ],
+  },
+  {
     id: "cash",
     name: "Cash On Site (North Caloocan Front Desk Hold)",
     badge: "In-Person Sessions Only",
