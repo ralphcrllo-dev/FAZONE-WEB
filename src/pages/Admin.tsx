@@ -585,7 +585,15 @@ export default function Admin({
                     <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: "0.5rem" }}>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
                         <strong style={{ color: "var(--fa-green)", fontFamily: "var(--fa-mono)" }}>{b.bookingNumber}</strong>
-                        <span style={{ fontSize: "0.75rem", padding: "0.15rem 0.5rem", borderRadius: "999px", border: "1px solid var(--fa-border)" }}>
+                        <span
+                          className={`status-pill ${
+                            b.status === "PAID_CONFIRMED" || b.status === "CHECKED_IN"
+                              ? "status-pill--paid"
+                              : b.status === "CANCELLED"
+                                ? "status-pill--cancelled"
+                                : "status-pill--pending"
+                          }`}
+                        >
                           {b.status}
                         </span>
                         <span className="muted" style={{ fontSize: "0.78rem" }}>{b.sourceChannel}</span>
@@ -661,7 +669,7 @@ export default function Admin({
                       )}
                       <button
                         type="button"
-                        className="fa-btn fa-btn--ghost fa-btn--small"
+                        className="fa-btn fa-btn--ghost fa-btn--danger-ghost fa-btn--small"
                         disabled={b.status === "CANCELLED"}
                         onClick={() => runAdminMutation({ action: "update_status", id: b.id, status: "CANCELLED" })}
                       >

@@ -164,7 +164,7 @@ export default function Payment({
       <div className="flow-inner">
         <button
           type="button"
-          className="back-link"
+          className="flow-back"
           onClick={() => {
             setStep(4);
             go("book");
@@ -187,7 +187,7 @@ export default function Payment({
           </p>
         </div>
 
-        <div className="pay-grid">
+        <div className="pay-layout">
           <div className="pay-col">
             <div className="pay-methods" role="radiogroup" aria-label="Payment method">
               {availableMethods.map((m) => {
@@ -199,31 +199,25 @@ export default function Payment({
                     role="radio"
                     aria-checked={isSelected}
                     key={m.id}
-                    className={`pay-option${isSelected ? " is-selected" : ""}`}
+                    className={`pay-method${isSelected ? " is-selected" : ""}`}
                     onClick={() => {
                       setSubmitError(null);
                       update({ method: m.id });
                     }}
                   >
                     <span
+                      className="pay-mark"
                       style={{
-                        width: "2.35rem",
-                        height: "2.35rem",
-                        borderRadius: "var(--corner-sm)",
                         background: badgeStyle.bg,
                         color: badgeStyle.fg,
-                        fontFamily: "var(--fa-display)",
-                        fontWeight: 700,
                         fontSize: "0.72rem",
-                        display: "grid",
-                        placeItems: "center",
-                        flexShrink: 0,
+                        fontWeight: 700,
                       }}
                       aria-hidden="true"
                     >
                       {badgeStyle.text}
                     </span>
-                    <span>
+                    <span className="pay-name">
                       <span style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
                         <strong>{m.name}</strong>
                         {m.badge && (

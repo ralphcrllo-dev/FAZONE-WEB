@@ -360,13 +360,13 @@ export default function DeficitTest({
           <div className="diag-step">
             <h1 className="diag-title">Rate the pain, 1 to 10.</h1>
             <div className="diag-card">
-              <div className="diag-slider-row">
+              <div className="diag-slider-block">
                 <div className="diag-slider-head">
                   <div>
                     <strong>Deep bodyweight squat</strong>
-                    <p>Check tendon soreness at the bottom of a full bodyweight squat.</p>
+                    <p className="diag-slider-sub">Check tendon soreness at the bottom of a full bodyweight squat.</p>
                   </div>
-                  <span className="diag-score">{deepSquatPain}/10</span>
+                  <span className="diag-pain-score is-accent">{deepSquatPain}/10</span>
                 </div>
                 <input
                   type="range"
@@ -375,7 +375,7 @@ export default function DeficitTest({
                   step={1}
                   value={deepSquatPain}
                   onChange={(e) => setDeepSquatPain(Number(e.target.value))}
-                  className="deficit-range"
+                  className="diag-range"
                   aria-label="Deep bodyweight squat pain score"
                 />
                 <div className="diag-range-ends">
@@ -407,10 +407,10 @@ export default function DeficitTest({
               Rate each movement from 1 to 10 to set your starting rehab stage.
             </p>
             <div className="diag-card diag-card--stack">
-              <div className="diag-slider-row">
+              <div className="diag-slider-block">
                 <div className="diag-slider-head">
                   <strong>Weighted half squat</strong>
-                  <span className="diag-score">{halfSquatPain}/10</span>
+                  <span className="diag-pain-score is-accent">{halfSquatPain}/10</span>
                 </div>
                 <input
                   type="range"
@@ -419,7 +419,7 @@ export default function DeficitTest({
                   step={1}
                   value={halfSquatPain}
                   onChange={(e) => setHalfSquatPain(Number(e.target.value))}
-                  className="deficit-range"
+                  className="diag-range"
                   aria-label="Weighted half squat pain"
                 />
                 <div className="diag-range-ends">
@@ -428,10 +428,10 @@ export default function DeficitTest({
                 </div>
               </div>
               <div className="diag-divider" />
-              <div className="diag-slider-row">
+              <div className="diag-slider-block">
                 <div className="diag-slider-head">
                   <strong>Dropping from a box matching your vertical</strong>
-                  <span className="diag-score">{boxDropPain}/10</span>
+                  <span className="diag-pain-score is-accent">{boxDropPain}/10</span>
                 </div>
                 <input
                   type="range"
@@ -440,7 +440,7 @@ export default function DeficitTest({
                   step={1}
                   value={boxDropPain}
                   onChange={(e) => setBoxDropPain(Number(e.target.value))}
-                  className="deficit-range"
+                  className="diag-range"
                   aria-label="Box drop landing pain"
                 />
                 <div className="diag-range-ends">
@@ -449,10 +449,10 @@ export default function DeficitTest({
                 </div>
               </div>
               <div className="diag-divider" />
-              <div className="diag-slider-row">
+              <div className="diag-slider-block">
                 <div className="diag-slider-head">
                   <strong>Max-effort approach jump</strong>
-                  <span className="diag-score">{approachJumpPain}/10</span>
+                  <span className="diag-pain-score is-accent">{approachJumpPain}/10</span>
                 </div>
                 <input
                   type="range"
@@ -461,7 +461,7 @@ export default function DeficitTest({
                   step={1}
                   value={approachJumpPain}
                   onChange={(e) => setApproachJumpPain(Number(e.target.value))}
-                  className="deficit-range"
+                  className="diag-range"
                   aria-label="Max-effort approach jump pain"
                 />
                 <div className="diag-range-ends">

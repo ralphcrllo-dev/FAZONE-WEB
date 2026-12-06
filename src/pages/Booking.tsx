@@ -136,11 +136,11 @@ function Calendar({ value, onPick }: { value: string | null; onPick: (iso: strin
   const maxMonth = new Date(today.getFullYear(), today.getMonth() + 2, 1);
 
   return (
-    <div className="calendar">
+    <div className="cal">
       <div className="cal-head">
         <button
           type="button"
-          className="cal-nav"
+          className="icon-btn"
           aria-label="Previous month"
           disabled={cursor <= minMonth}
           onClick={() => setCursor(new Date(y, m - 1, 1))}
@@ -150,7 +150,7 @@ function Calendar({ value, onPick }: { value: string | null; onPick: (iso: strin
         <strong>{cursor.toLocaleDateString("en-PH", { month: "long", year: "numeric" })}</strong>
         <button
           type="button"
-          className="cal-nav"
+          className="icon-btn"
           aria-label="Next month"
           disabled={cursor >= maxMonth}
           onClick={() => setCursor(new Date(y, m + 1, 1))}
@@ -158,12 +158,12 @@ function Calendar({ value, onPick }: { value: string | null; onPick: (iso: strin
           <Icon name="chevron" size={18} />
         </button>
       </div>
-      <div className="cal-grid">
+      <div className="cal-grid cal-dow" aria-hidden="true">
         {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => (
-          <span className="cal-dow" key={i}>
-            {d}
-          </span>
+          <span key={i}>{d}</span>
         ))}
+      </div>
+      <div className="cal-grid">
         {cells.map((d, i) => {
           if (!d) return <span key={i} />;
           const iso = toISO(d);
@@ -200,7 +200,7 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="field">
+    <div className={`field${error ? " field--error" : ""}`}>
       <label htmlFor={htmlFor}>{label}</label>
       {children}
       {error ? (
@@ -262,6 +262,10 @@ export default function Booking({
       cancelled = true;
     };
   }, [step, booking.date, booking.programId, isDigitalOnly]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, [step]);
 
   const filteredPrograms = useMemo(() => {
     if (filter === "training") {
@@ -380,23 +384,23 @@ export default function Booking({
   return (
     <div className="flow">
       <div className="flow-inner">
-        <button type="button" className="back-link" onClick={back}>
+        <button type="button" className="flow-back" onClick={back}>
           <Icon name="back" size={18} />
           {step === 0 ? "Home" : "Back"}
         </button>
 
-        <ol className="steps" aria-label="Booking progress">
+        <ol className="stepper" aria-label="Booking progress">
           {STEPS.map((label, i) => {
             const skippedDigitalStep = isDigitalOnly && (i === 1 || i === 2);
             const state = i < step ? "done" : i === step ? "current" : "todo";
             return (
               <li
                 key={label}
-                className={`step step--${state}`}
+                className={`is-${state}`}
                 style={skippedDigitalStep ? { opacity: 0.4 } : undefined}
               >
-                <span className="step-dot">{i < step ? <Icon name="check" size={14} /> : i + 1}</span>
-                <span>{label}</span>
+                <span aria-hidden="true">{i < step ? <Icon name="check" size={14} /> : i + 1}</span>
+                <em>{label}</em>
               </li>
             );
           })}
@@ -480,12 +484,15 @@ export default function Booking({
                           {peso(p.price)}
                         </span>
                       </div>
-                      <p>{p.blurb}</p>
-                      <small style={{ color: "var(--fa-text-muted)" }}>
+                      <p className="pick-blurb">{p.blurb}</p>
+                      <small className="pick-meta">
                         {p.duration} · {getModeLabel(p.mode)}
                         {p.mode !== "COURT_RENTAL" ? ` · Lead: ${lead.name}` : " · Shared Court Slab"}
                       </small>
                     </div>
+                    <span className="pick-check" aria-hidden="true">
+                      <Icon name="check" size={14} />
+                    </span>
                   </button>
                 );
               })}
@@ -615,8 +622,10 @@ export default function Booking({
                     className={`slot${sel ? " is-selected" : ""}`}
                     onClick={() => update({ time: t })}
                   >
-                    <Icon name="clock" size={18} />
-                    <strong>{t}</strong>
+                    <div className="slot-head">
+                      <Icon name="clock" size={18} />
+                      <strong>{t}</strong>
+                    </div>
                     <small style={{ fontVariantNumeric: "tabular-nums" }}>
                       {isTodayPast
                         ? "Cutoff passed"

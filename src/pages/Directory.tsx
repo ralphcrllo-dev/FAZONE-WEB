@@ -53,33 +53,14 @@ export default function Directory({
             flexDirection: "column",
           }}
         >
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 13rem), 1fr))",
-              gap: "1px",
-              background: "var(--fa-border)",
-            }}
-          >
+          <div className="dir-court-gallery">
             <img
               src="/assets/photos/fa-zone-facility.jpg"
               alt="FA Zone court facility with green and black FA wall logo, basketball hoop, and net"
-              style={{
-                width: "100%",
-                height: "19rem",
-                objectFit: "cover",
-                display: "block",
-              }}
             />
             <img
               src="/assets/photos/fa-zone-pickleball.jpg"
               alt="FA Zone multi-sport court surface, paddle, and net in Thunderbird, North Caloocan"
-              style={{
-                width: "100%",
-                height: "19rem",
-                objectFit: "cover",
-                display: "block",
-              }}
             />
           </div>
           <div style={{ padding: "1.25rem 1.5rem" }}>

@@ -134,23 +134,14 @@ function Home({
         </div>
 
         <figure className="thp-hero-frame">
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 17rem), 1fr))",
-              gap: "1px",
-              background: "var(--fa-border)",
-            }}
-          >
+          <div className="thp-hero-gallery">
             <img
               src="/assets/photos/fa-zone-facility.jpg"
               alt="FA Zone basketball and multi-sport jump court facility in Thunderbird, North Caloocan"
-              style={{ width: "100%", height: "23rem", objectFit: "cover", display: "block" }}
             />
             <img
               src="/assets/photos/fa-zone-pickleball.jpg"
               alt="FA Zone multi-sport court surface, paddle, and net in Thunderbird, North Caloocan"
-              style={{ width: "100%", height: "23rem", objectFit: "cover", display: "block" }}
             />
           </div>
           <figcaption className="thp-hero-caption">
@@ -249,7 +240,7 @@ function Home({
         </div>
       </section>
 
-      {/* Section 4: Programs & Pricing (No group session; Assessment highlighted as starter offer) */}
+      {/* Section 4: Programs & Pricing (Featured Assessment banner + symmetric 2x2 grid + Court Rentals) */}
       <section id="jump-training" className="section thp-section">
         <div className="section-heading">
           <h2 className="section-title">Programs and court sessions</h2>
@@ -257,45 +248,66 @@ function Home({
             Book a 1-on-1 North Caloocan court session or unlock the 8-week digital program. QR Ph, GCash, Maya, and Philippine bank transfers carry zero surcharge.
           </p>
         </div>
-        <div className="program-grid">
-          {TRAINING_PROGRAMS.map((program) => {
-            const isFeatured = program.id === "assessment";
-            return (
-              <article
-                className={
-                  isFeatured
-                    ? "program-card thp-program-card thp-program-card--featured"
-                    : "program-card thp-program-card"
-                }
-                key={program.id}
-              >
-                {isFeatured && <span className="thp-featured-badge">Recommended Start</span>}
-                <div className="thp-program-top">
-                  <span className="thp-program-meta">{program.duration}</span>
-                  <strong className="thp-program-price">{peso(program.price)}</strong>
-                </div>
-                <h3 className="card-title">{program.name}</h3>
-                <p className="thp-program-blurb">{program.blurb}</p>
-                <ul className="thp-program-list">
-                  {program.deliverables.slice(0, 3).map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-                <button
-                  type="button"
-                  onClick={() => book(program.id, program.defaultCoachId)}
-                  className={
-                    isFeatured
-                      ? "fa-btn fa-btn--primary cta-button fa-btn--block"
-                      : "fa-btn fa-btn--primary fa-btn--block"
-                  }
-                >
-                  {isFeatured ? "Start with Assessment" : "Select program"}
-                </button>
-              </article>
-            );
-          })}
-        </div>
+        {(() => {
+          const featuredProg = TRAINING_PROGRAMS.find((p) => p.id === "assessment");
+          const coreGridPrograms = TRAINING_PROGRAMS.filter((p) => p.id !== "assessment");
+          return (
+            <div className="thp-program-stack">
+              {featuredProg && (
+                <article className="program-card thp-program-card thp-program-card--featured thp-program-featured-banner">
+                  <div className="thp-program-featured-banner__main">
+                    <span className="thp-featured-badge">Recommended Start · Best First Step</span>
+                    <div className="thp-program-top">
+                      <span className="thp-program-meta">{featuredProg.duration}</span>
+                      <strong className="thp-program-price">{peso(featuredProg.price)}</strong>
+                    </div>
+                    <h3 className="card-title">{featuredProg.name}</h3>
+                    <p className="thp-program-blurb">{featuredProg.blurb}</p>
+                  </div>
+                  <div className="thp-program-featured-banner__side">
+                    <ul className="thp-program-list">
+                      {featuredProg.deliverables.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={() => book(featuredProg.id, featuredProg.defaultCoachId)}
+                      className="fa-btn fa-btn--primary cta-button fa-btn--block"
+                    >
+                      Start with Assessment ({peso(featuredProg.price)})
+                    </button>
+                  </div>
+                </article>
+              )}
+
+              <div className="program-grid thp-program-grid-four">
+                {coreGridPrograms.map((program) => (
+                  <article className="program-card thp-program-card" key={program.id}>
+                    <div className="thp-program-top">
+                      <span className="thp-program-meta">{program.duration}</span>
+                      <strong className="thp-program-price">{peso(program.price)}</strong>
+                    </div>
+                    <h3 className="card-title">{program.name}</h3>
+                    <p className="thp-program-blurb">{program.blurb}</p>
+                    <ul className="thp-program-list">
+                      {program.deliverables.slice(0, 3).map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={() => book(program.id, program.defaultCoachId)}
+                      className="fa-btn fa-btn--primary fa-btn--block"
+                    >
+                      Select program
+                    </button>
+                  </article>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
 
         <div id="court-rentals" className="thp-court-rentals">
           <div className="thp-court-rentals__head">
@@ -795,11 +807,13 @@ export default function App() {
             <button
               type="button"
               key={t.label}
-              className={`tab${t.active ? " is-active" : ""}${t.label === "Book" ? " tab--book" : ""}`}
+              className={`tab${t.active ? " is-active" : ""}${t.label === "Book" ? " tab--primary" : ""}`}
               onClick={t.onClick}
             >
-              <Icon name={t.icon} size={22} />
-              <span>{t.label}</span>
+              <span className="tab-icon" aria-hidden="true">
+                <Icon name={t.icon} size={22} />
+              </span>
+              <span className="tab-label">{t.label}</span>
             </button>
           ))}
         </nav>

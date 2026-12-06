@@ -25,6 +25,23 @@ import {
 
 type PortalTab = "program" | "pain" | "logs" | "videos";
 
+function formatBookingStatusLabel(status: string): string {
+  switch (status) {
+    case "PENDING_VERIFICATION":
+      return "Pending verification";
+    case "PAID_CONFIRMED":
+      return "Paid & confirmed";
+    case "CASH_HOLD":
+      return "Cash hold (front desk)";
+    case "CHECKED_IN":
+      return "Checked in";
+    case "CANCELLED":
+      return "Cancelled";
+    default:
+      return status.replace(/_/g, " ");
+  }
+}
+
 const PHASE_TAB_LABELS: Record<string, string> = {
   "phase-1": "Phase 1: Weeks 1-2 tendon stiffness & landing",
   "phase-2": "Phase 2: Weeks 3-5 max force & approach",
@@ -173,6 +190,12 @@ function ProgressChart({ logs }: { logs: JumpLogRecord[] }) {
             <g
               key={p.id}
               onClick={() => setActive(i)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setActive(i);
+                }
+              }}
               style={{ cursor: "pointer" }}
               role="button"
               tabIndex={0}
@@ -583,7 +606,7 @@ export default function Dashboard({
             <div style={{ padding: "0.9rem 1rem", borderRadius: "0.5rem", background: "var(--fa-black)", border: "1px solid var(--fa-border)" }}>
               <div style={{ fontSize: "0.78rem", color: "var(--fa-text-muted)" }}>Payment status</div>
               <div style={{ fontSize: "1.05rem", fontWeight: 700, color: "var(--fa-white)", fontFamily: "var(--fa-mono)", marginTop: "0.2rem" }}>
-                {portalData.booking.status}
+                {formatBookingStatusLabel(portalData.booking.status)}
               </div>
               <div style={{ fontSize: "0.78rem", color: "var(--fa-text-secondary)", marginTop: "0.15rem" }}>
                 {peso(portalData.booking.totalAmountPhp)} · {portalData.booking.paymentMethod.toUpperCase()}
@@ -683,6 +706,8 @@ export default function Dashboard({
                   fontSize: "0.76rem",
                   color: isSelected ? "var(--fa-green)" : "var(--fa-text-muted)",
                   fontVariantNumeric: "tabular-nums",
+                  whiteSpace: "nowrap",
+                  flexShrink: 0,
                 }}
               >
                 {tab.meta}
@@ -918,7 +943,7 @@ export default function Dashboard({
                     onClick={() => handleSetPain(score)}
                     style={{
                       flex: "1 0 2.35rem",
-                      minHeight: "2.4rem",
+                      minHeight: "2.75rem",
                       borderRadius: "0.4rem",
                       border: isSelected ? "1px solid var(--fa-green)" : "1px solid var(--fa-border)",
                       background: isSelected ? "var(--fa-green)" : "var(--fa-surface)",

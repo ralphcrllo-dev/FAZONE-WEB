@@ -232,7 +232,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
         <div className="success-actions">
           {!paidOnSite && !isConfirmed && (
             <a
-              className="fa-btn fa-btn--primary"
+              className="fa-btn fa-btn--primary cta-button"
               href={MESSENGER_URL}
               target="_blank"
               rel="noopener noreferrer"
@@ -240,7 +240,11 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
               <Icon name="messenger" size={18} /> Send Proof on Messenger
             </a>
           )}
-          <button type="button" className="fa-btn fa-btn--primary" onClick={() => go("dashboard")}>
+          <button
+            type="button"
+            className={!paidOnSite && !isConfirmed ? "fa-btn fa-btn--ghost" : "fa-btn fa-btn--primary cta-button"}
+            onClick={() => go("dashboard")}
+          >
             {isCourtRental ? "Open Court Pass & Portal" : "Open Athlete Portal"}
           </button>
           <button type="button" className="fa-btn fa-btn--ghost" onClick={() => go("home")}>

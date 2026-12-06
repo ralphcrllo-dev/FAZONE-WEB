@@ -113,6 +113,7 @@ export default function Measure({
   const [videoDuration, setVideoDuration] = useState<number>(2.5);
 
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
@@ -146,6 +147,7 @@ export default function Measure({
   }, []);
 
   const stopCamera = () => {
+    setIsPlaying(false);
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
@@ -157,6 +159,7 @@ export default function Measure({
   };
 
   const applyPreset = (preset: PresetClip) => {
+    setIsPlaying(false);
     setActivePresetId(preset.id);
     setMode(preset.mode);
     setContactStartSec(preset.contactStartSec);
@@ -174,6 +177,7 @@ export default function Measure({
     const file = e.target.files?.[0];
     if (!file) return;
     stopCamera();
+    setIsPlaying(false);
     if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current);
     const url = URL.createObjectURL(file);
     prevUrlRef.current = url;
@@ -211,6 +215,16 @@ export default function Measure({
     setPlayheadSec(nextTime);
     if (videoRef.current && !cameraActive) {
       videoRef.current.currentTime = nextTime;
+    }
+  };
+
+  const togglePlayPause = () => {
+    const vid = videoRef.current;
+    if (!vid || cameraActive) return;
+    if (vid.paused || vid.ended) {
+      void vid.play().catch(() => {});
+    } else {
+      vid.pause();
     }
   };
 
@@ -320,7 +334,9 @@ export default function Measure({
                 playsInline
                 autoPlay={cameraActive}
                 muted
-                controls={!cameraActive}
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                onEnded={() => setIsPlaying(false)}
                 onLoadedMetadata={(e) => {
                   const dur = e.currentTarget.duration;
                   if (Number.isFinite(dur) && dur > 0) setVideoDuration(Number(dur.toFixed(2)));
@@ -457,7 +473,7 @@ export default function Measure({
             <div className="ja-source-actions">
               <label className="fa-btn fa-btn--ghost fa-btn--small" style={{ cursor: "pointer" }}>
                 <Icon name="jump" size={16} /> Upload Jump Video
-                <input type="file" accept="video/*" onChange={handleVideoUpload} style={{ display: "none" }} />
+                <input type="file" accept="video/*" onChange={handleVideoUpload} className="sr-only-focusable" />
               </label>
 
               {!cameraActive ? (
@@ -527,6 +543,16 @@ export default function Measure({
               </div>
 
               <div className="ja-timeline-row">
+                {videoUrl && !cameraActive && (
+                  <button
+                    type="button"
+                    className="fa-btn fa-btn--primary fa-btn--small"
+                    onClick={togglePlayPause}
+                    aria-label={isPlaying ? "Pause video" : "Play video"}
+                  >
+                    {isPlaying ? "Pause" : "Play"}
+                  </button>
+                )}
                 <button type="button" className="fa-btn fa-btn--ghost fa-btn--small" onClick={() => stepFrame(-5)}>-5f</button>
                 <button type="button" className="fa-btn fa-btn--ghost fa-btn--small" onClick={() => stepFrame(-1)}>-1f</button>
                 <input
@@ -567,11 +593,11 @@ export default function Measure({
 
             <div className="ja-sliders">
               <div className="dunk-slider">
-                <div className="dunk-slider__top">
+                <div className="dunk-slider__row">
                   <label htmlFor="ja-flight-slider">Flight Time (Takeoff to Landing)</label>
-                  <strong>
+                  <output htmlFor="ja-flight-slider">
                     {metrics.flightTimeSec.toFixed(3)} s → {hasJumpHeight ? `${metrics.heightCm.toFixed(1)} cm (${metrics.heightInches.toFixed(1)} in)` : "0 cm"}
-                  </strong>
+                  </output>
                 </div>
                 <input
                   id="ja-flight-slider"
@@ -591,11 +617,11 @@ export default function Measure({
 
               {mode === "rsi" && (
                 <div className="dunk-slider" style={{ marginTop: "0.75rem" }}>
-                  <div className="dunk-slider__top">
+                  <div className="dunk-slider__row">
                     <label htmlFor="ja-gct-slider">Ground Contact Time</label>
-                    <strong>
+                    <output htmlFor="ja-gct-slider">
                       {metrics.gctSec !== null ? `${metrics.gctSec.toFixed(2)} s (${Math.round(metrics.gctSec * 1000)} ms)` : "--"} · RSI {displayRsi}
-                    </strong>
+                    </output>
                   </div>
                   <input
                     id="ja-gct-slider"
