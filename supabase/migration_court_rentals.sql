@@ -23,8 +23,8 @@ alter table public.bookings
 
 insert into public.programs (id, name, mode, price_centavos, duration_label, max_capacity, included_gym_credits, lead_coach, is_active)
 values
-  ('pickleball', 'Pickleball Court Rental', 'COURT_RENTAL', 30000, '60 min (Up to 4 Players)', 1, 0, 'flight', true),
-  ('halfcourt', 'Basketball Half-Court Rental', 'COURT_RENTAL', 50000, '60 min (Up to 8 Players)', 1, 0, 'ralph', true)
+  ('pickleball', 'Pickleball Court Rental', 'COURT_RENTAL', 30000, '60 min · 5–10 Players', 1, 0, 'flight', true),
+  ('halfcourt', 'Basketball Half-Court Rental', 'COURT_RENTAL', 30000, '60 min · Up to 8 Players (₱50/head walk-in)', 1, 0, 'ralph', true)
 on conflict (id) do update set
   name = excluded.name,
   mode = excluded.mode,

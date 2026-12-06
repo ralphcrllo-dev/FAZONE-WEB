@@ -106,8 +106,8 @@ values
   ('private', '1-on-1 Private Flight Coaching', 'FACILITY_SESSION', 200000, '60 min', 1, 1, 'chen', true),
   ('digital', '8-Week Built-In Digital Jump Program', 'DIGITAL_PROGRAM', 149900, '8 Weeks Self-Paced', 99, 0, 'ralph', true),
   ('hybrid', '8-Week Hybrid Flight Pass', 'HYBRID_PASS', 349900, '8 Weeks + 4 Gym Sessions', 2, 4, 'flight', true),
-  ('pickleball', 'Pickleball Court Rental', 'COURT_RENTAL', 30000, '60 min (Up to 4 Players)', 1, 0, 'flight', true),
-  ('halfcourt', 'Basketball Half-Court Rental', 'COURT_RENTAL', 50000, '60 min (Up to 8 Players)', 1, 0, 'ralph', true)
+  ('pickleball', 'Pickleball Court Rental', 'COURT_RENTAL', 30000, '60 min · 5–10 Players', 1, 0, 'flight', true),
+  ('halfcourt', 'Basketball Half-Court Rental', 'COURT_RENTAL', 30000, '60 min · Up to 8 Players (₱50/head walk-in)', 1, 0, 'ralph', true)
 on conflict (id) do update set
   name = excluded.name,
   mode = excluded.mode,
