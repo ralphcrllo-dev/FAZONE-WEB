@@ -16,6 +16,7 @@ import {
   adminToggleInquiryResolved,
   adminUpdateBookingStatus,
   getAdminSnapshot,
+  syncCatalogProgramsToSupabase,
   type BookingRecordStatus,
 } from "./_lib/store.js";
 
@@ -81,6 +82,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
+    if (action === "sync_catalog") {
+      await syncCatalogProgramsToSupabase(true);
+      return sendJson(res, 200, { authenticated: true, ...(await getAdminSnapshot()) });
+    }
+
     if (action === "update_status") {
       const id = cleanText(body.id, 64);
       const status = pickEnum(body.status, VALID_STATUSES);

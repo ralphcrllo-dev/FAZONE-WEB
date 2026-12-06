@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "db:check": "node scripts/check-db-sync.mjs",
+    "db:sync": "node scripts/sync-db.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

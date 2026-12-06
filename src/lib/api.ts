@@ -102,9 +102,19 @@ export interface PortalDataResponse {
   videoSubmissions: VideoSubmissionRecord[];
 }
 
+export interface CatalogSyncSummary {
+  mode: "supabase" | "local_memory";
+  status: "synced" | "skipped_local_memory" | "error";
+  syncedCount: number;
+  deactivatedIds: string[];
+  lastSyncedAt: string | null;
+  error?: string;
+}
+
 export interface AdminSnapshotResponse {
   authenticated: boolean;
   storageMode: "supabase" | "local_memory";
+  catalogSync?: CatalogSyncSummary;
   bookings: BookingRecord[];
   jumpLogs: JumpLogRecord[];
   videoSubmissions: VideoSubmissionRecord[];

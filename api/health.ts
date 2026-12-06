@@ -1,3 +1,4 @@
+import { CATALOG_PROGRAMS } from "../shared/catalog.js";
 import { sendJson, type ApiRequest, type ApiResponse } from "./_lib/http.js";
 import { isTurnstileRequired } from "./_lib/security.js";
 import { getStorageMode } from "./_lib/store.js";
@@ -10,5 +11,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     ok: true,
     storageMode: getStorageMode(),
     turnstileEnabled: isTurnstileRequired(),
+    catalogProgramsCount: CATALOG_PROGRAMS.length,
   });
 }

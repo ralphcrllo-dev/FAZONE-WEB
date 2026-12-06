@@ -205,7 +205,7 @@ export default function Admin({
     );
   }
 
-  const { bookings, inquiries, jumpLogs, videoSubmissions, storageMode } = snapshot;
+  const { bookings, inquiries, jumpLogs, videoSubmissions, storageMode, catalogSync } = snapshot;
 
   const confirmedBookings = bookings.filter((b) => b.status === "PAID_CONFIRMED" || b.status === "CHECKED_IN");
   const confirmedRevenuePhp = confirmedBookings.reduce((sum, b) => sum + b.totalAmountPhp, 0);
@@ -307,12 +307,30 @@ export default function Admin({
           <div>
             <p className="eyebrow">
               Coach Admin · Storage: {storageMode === "supabase" ? "Supabase PostgreSQL" : "Local Preview Memory"}
+              {catalogSync?.status === "synced"
+                ? ` · DB Catalog Synced (${catalogSync.syncedCount})`
+                : catalogSync?.status === "error"
+                  ? " · DB Catalog Sync Needed"
+                  : ""}
             </p>
             <h1 className="page-title" style={{ textTransform: "none", fontSize: "clamp(1.8rem, 3.4vw, 2.5rem)" }}>
               Coach admin console
             </h1>
+            {catalogSync?.status === "error" && catalogSync.error && (
+              <p className="field-error" style={{ marginTop: "0.35rem" }}>
+                Catalog sync notice: {catalogSync.error}
+              </p>
+            )}
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
+            <button
+              type="button"
+              className="fa-btn fa-btn--ghost fa-btn--small"
+              onClick={() => runAdminMutation({ action: "sync_catalog" })}
+              title="Re-sync shared website catalog to Supabase programs table"
+            >
+              Sync DB Catalog
+            </button>
             <button type="button" className="fa-btn fa-btn--ghost fa-btn--small" onClick={exportCsv}>
               Export CSV
             </button>

@@ -46,7 +46,7 @@ create table if not exists public.bookings (
   fee_amount_php numeric(10,2) not null default 0,
   total_amount_php numeric(10,2) not null check (total_amount_php >= 0),
   status text not null default 'PENDING_VERIFICATION' check (
-    status in ('PENDING_VERIFICATION', 'PENDING_PAYMENT', 'PAID_CONFIRMED', 'CASH_HOLD', 'CHECKED_IN', 'CANCELLED', 'EXPIRED')
+    status in ('PENDING_VERIFICATION', 'PAID_CONFIRMED', 'CASH_HOLD', 'CHECKED_IN', 'CANCELLED', 'PENDING_PAYMENT', 'EXPIRED')
   ),
   completed_drills jsonb not null default '[]'::jsonb,
   active_pain_track text not null default 'healthy' check (active_pain_track in ('healthy', 'patellar', 'achilles')),

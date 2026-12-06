@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  CATALOG_PROGRAMS,
   computeCatalogFees,
   DIGITAL_SLOT_LABEL,
   findCatalogProgram,
@@ -105,6 +106,92 @@ function getSupabaseConfig(): { url: string; key: string } | null {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !key) return null;
   return { url, key };
+}
+
+export interface CatalogSyncSummary {
+  mode: "supabase" | "local_memory";
+  status: "synced" | "skipped_local_memory" | "error";
+  syncedCount: number;
+  deactivatedIds: string[];
+  lastSyncedAt: string | null;
+  error?: string;
+}
+
+const CATALOG_SYNC_TTL_MS = 10 * 60 * 1000;
+let lastCatalogSync: CatalogSyncSummary | null = null;
+let lastCatalogSyncAt = 0;
+let inFlightCatalogSync: Promise<CatalogSyncSummary> | null = null;
+
+export async function syncCatalogProgramsToSupabase(force = false): Promise<CatalogSyncSummary> {
+  if (!getSupabaseConfig()) {
+    return {
+      mode: "local_memory",
+      status: "skipped_local_memory",
+      syncedCount: CATALOG_PROGRAMS.length,
+      deactivatedIds: [],
+      lastSyncedAt: null,
+    };
+  }
+
+  if (!force && lastCatalogSync && Date.now() - lastCatalogSyncAt < CATALOG_SYNC_TTL_MS) {
+    return lastCatalogSync;
+  }
+
+  if (inFlightCatalogSync) {
+    return inFlightCatalogSync;
+  }
+
+  inFlightCatalogSync = (async (): Promise<CatalogSyncSummary> => {
+    const rows = CATALOG_PROGRAMS.map((p) => ({
+      id: p.id,
+      name: p.name,
+      mode: p.mode,
+      price_centavos: Math.round(p.pricePhp * 100),
+      duration_label: p.duration,
+      max_capacity: p.maxCapacity,
+      included_gym_credits: p.includedGymCredits,
+      lead_coach: p.defaultCoachId,
+      is_active: true,
+    }));
+
+    await sbFetch("programs?on_conflict=id", {
+      method: "POST",
+      headers: {
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify(rows),
+    });
+
+    const existingRows = await sbFetch<{ id: string; is_active: boolean }[]>("programs?select=id,is_active");
+    const activeCatalogIds = new Set<string>(CATALOG_PROGRAMS.map((p) => p.id));
+    const deactivatedIds: string[] = [];
+
+    for (const row of existingRows ?? []) {
+      if (row.is_active && !activeCatalogIds.has(row.id)) {
+        const qs = new URLSearchParams({ id: `eq.${row.id}` });
+        await sbFetch(`programs?${qs.toString()}`, {
+          method: "PATCH",
+          body: JSON.stringify({ is_active: false }),
+        });
+        deactivatedIds.push(row.id);
+      }
+    }
+
+    const summary: CatalogSyncSummary = {
+      mode: "supabase",
+      status: "synced",
+      syncedCount: rows.length,
+      deactivatedIds,
+      lastSyncedAt: formatManilaTimestamp(),
+    };
+    lastCatalogSync = summary;
+    lastCatalogSyncAt = Date.now();
+    return summary;
+  })().finally(() => {
+    inFlightCatalogSync = null;
+  });
+
+  return inFlightCatalogSync;
 }
 
 export function getStorageMode(): "supabase" | "local_memory" {
@@ -255,6 +342,7 @@ export async function getPublicSlotAvailability(
     };
 
     if (getSupabaseConfig()) {
+      await syncCatalogProgramsToSupabase().catch(() => {});
       const qs = new URLSearchParams({
         select: "slot_time,program_id",
         slot_date: `eq.${dateIso}`,
@@ -343,6 +431,7 @@ export async function createBookingRecord(
   const status: BookingRecordStatus = input.method === "cash" ? "CASH_HOLD" : "PENDING_VERIFICATION";
 
   if (getSupabaseConfig()) {
+    await syncCatalogProgramsToSupabase().catch(() => {});
     const payload = {
       booking_number: bookingNumber,
       payment_reference: input.paymentReference,
@@ -792,6 +881,16 @@ export async function addJumpLogForBooking(entry: {
 
 export async function getAdminSnapshot() {
   if (getSupabaseConfig()) {
+    const catalogSync = await syncCatalogProgramsToSupabase().catch(
+      (err): CatalogSyncSummary => ({
+        mode: "supabase",
+        status: "error",
+        syncedCount: CATALOG_PROGRAMS.length,
+        deactivatedIds: [],
+        lastSyncedAt: lastCatalogSync?.lastSyncedAt ?? null,
+        error: err instanceof Error ? err.message : "Catalog sync failed.",
+      })
+    );
     const [bRaw, lRaw, vRaw, iRaw] = await Promise.all([
       sbFetch<SbBookingRow[]>("bookings?select=*&order=created_at.desc"),
       sbFetch<
@@ -839,6 +938,7 @@ export async function getAdminSnapshot() {
 
     return {
       storageMode: "supabase" as const,
+      catalogSync,
       bookings: bRaw.map(mapSbBooking),
       jumpLogs: lRaw.map((l) => ({
         id: l.id,
@@ -880,6 +980,13 @@ export async function getAdminSnapshot() {
 
   return {
     storageMode: "local_memory" as const,
+    catalogSync: {
+      mode: "local_memory" as const,
+      status: "skipped_local_memory" as const,
+      syncedCount: CATALOG_PROGRAMS.length,
+      deactivatedIds: [],
+      lastSyncedAt: null,
+    },
     bookings: [...memBookings],
     jumpLogs: [...memJumpLogs],
     videoSubmissions: [...memVideos],
