@@ -1,10 +1,16 @@
-import { getClientIp, readJsonBody, sendJson, type ApiRequest, type ApiResponse } from "./_lib/http.js";
+import { sendInquiryAlertEmail } from "./_lib/email.js";
+import { getClientIp, readJsonBody, sendJson, verifySameOriginRequest, type ApiRequest, type ApiResponse } from "./_lib/http.js";
 import { checkRateLimit, validateInquiryBody, verifyBotGuard } from "./_lib/security.js";
 import { createInquiryRecord } from "./_lib/store.js";
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== "POST") {
     return sendJson(res, 405, { error: "Method not allowed." });
+  }
+
+  const originCheck = verifySameOriginRequest(req);
+  if (!originCheck.ok) {
+    return sendJson(res, 403, { error: originCheck.error });
   }
 
   const ip = getClientIp(req);
@@ -30,6 +36,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   try {
     const inquiry = await createInquiryRecord(validated.value);
+    await sendInquiryAlertEmail(inquiry).catch(() => {});
     return sendJson(res, 201, {
       inquiry: {
         id: inquiry.id,

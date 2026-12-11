@@ -1,8 +1,11 @@
+import { BOOKING_CODE_REGEX } from "../shared/catalog.js";
+import { sendBookingCreatedEmails, sendBookingPaidEmail } from "./_lib/email.js";
 import {
   getClientIp,
   getQueryMap,
   readJsonBody,
   sendJson,
+  verifySameOriginRequest,
   type ApiRequest,
   type ApiResponse,
 } from "./_lib/http.js";
@@ -46,6 +49,16 @@ function toBookingPassSummary(booking: BookingRecord) {
   };
 }
 
+function getTicketTokenFromReq(req: ApiRequest): string {
+  const headerVal = req.headers["x-ticket-token"];
+  const fromHeader = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+  if (typeof fromHeader === "string" && fromHeader.trim()) {
+    return fromHeader.trim();
+  }
+  const query = getQueryMap(req);
+  return (query.get("token") || "").trim();
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method === "GET") {
     const ip = getClientIp(req);
@@ -56,8 +69,13 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     const query = getQueryMap(req);
     const bookingNumber = (query.get("bookingNumber") || "").trim().toUpperCase();
-    const token = (query.get("token") || "").trim();
-    if (!bookingNumber || !token || !verifyTicketViewToken(bookingNumber, token)) {
+    const token = getTicketTokenFromReq(req);
+    if (
+      !bookingNumber ||
+      !BOOKING_CODE_REGEX.test(bookingNumber) ||
+      !token ||
+      !verifyTicketViewToken(bookingNumber, token)
+    ) {
       return sendJson(res, 401, { error: "Missing or invalid booking verification token." });
     }
 
@@ -69,26 +87,34 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
       if (booking.status === "PENDING_PAYMENT") {
         const gw = getPaymentGatewayConfig();
-        if (gw.configured && booking.paymongoCheckoutId) {
-          const session = await fetchPaymongoCheckoutSession(booking.paymongoCheckoutId, gw.secretKey).catch(
-            () => null
-          );
-          if (session?.paid) {
-            const paidRes = await markBookingPaidFromGateway({
-              bookingNumber: booking.bookingNumber,
-              checkoutSessionId: session.id,
-              paymentId: session.paymentId,
-              eventId: null,
-              paidAmountCentavos: session.paidAmountCentavos,
-            });
-            if (paidRes.ok) booking = paidRes.booking;
-          } else if (session?.expired || isPendingBookingExpired(booking)) {
-            const expired = await markBookingExpiredOrCancelled(
-              booking.bookingNumber,
-              booking.paymongoCheckoutId,
-              "EXPIRED"
+        if (gw.activeMode === "paymongo" && gw.configured && booking.paymongoCheckoutId) {
+          const pollLimit = checkRateLimit("paymongo-poll", booking.bookingNumber, 1, 15 * 1000);
+          if (pollLimit.allowed) {
+            const session = await fetchPaymongoCheckoutSession(booking.paymongoCheckoutId, gw.secretKey).catch(
+              () => null
             );
-            if (expired) booking = expired;
+            if (session?.paid) {
+              const paidRes = await markBookingPaidFromGateway({
+                bookingNumber: booking.bookingNumber,
+                checkoutSessionId: session.id,
+                paymentId: session.paymentId,
+                eventId: null,
+                paidAmountCentavos: session.paidAmountCentavos,
+              });
+              if (paidRes.ok) {
+                booking = paidRes.booking;
+                if (!paidRes.alreadyPaid) {
+                  await sendBookingPaidEmail(booking).catch(() => {});
+                }
+              }
+            } else if (session?.expired || isPendingBookingExpired(booking)) {
+              const expired = await markBookingExpiredOrCancelled(
+                booking.bookingNumber,
+                booking.paymongoCheckoutId,
+                "EXPIRED"
+              );
+              if (expired) booking = expired;
+            }
           }
         } else if (isPendingBookingExpired(booking)) {
           const expired = await markBookingExpiredOrCancelled(
@@ -110,6 +136,18 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return sendJson(res, 405, { error: "Method not allowed." });
   }
 
+  const originCheck = verifySameOriginRequest(req);
+  if (!originCheck.ok) {
+    return sendJson(res, 403, { error: originCheck.error });
+  }
+
+  const gw = getPaymentGatewayConfig();
+  if (gw.activeMode === "paymongo") {
+    return sendJson(res, 503, {
+      error: "PayMongo checkout mode is active. Use /api/checkout for online payments.",
+    });
+  }
+
   const ip = getClientIp(req);
   const rl = checkRateLimit("bookings", ip, 10, 10 * 60 * 1000);
   if (!rl.allowed) {
@@ -126,7 +164,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return sendJson(res, 403, { error: botCheck.error });
   }
 
-  const validated = validateBookingBody(parsed.data);
+  const validated = validateBookingBody(parsed.data, { allowCard: false });
   if (!validated.ok) {
     return sendJson(res, 400, { error: validated.error });
   }
@@ -136,8 +174,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (!created.ok) {
       return sendJson(res, created.status, { error: created.error });
     }
+    await sendBookingCreatedEmails(created.booking).catch(() => {});
     return sendJson(res, 201, {
-      booking: created.booking,
+      booking: toBookingPassSummary(created.booking),
       ticketToken: createTicketViewToken(created.booking.bookingNumber),
     });
   } catch {

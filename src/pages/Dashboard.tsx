@@ -1,23 +1,31 @@
 import { useEffect, useState } from "react";
+import { BOOKING_CODE_REGEX } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
+import TurnstileWidget from "../components/TurnstileWidget";
 import { COACHES, type CoachId, getCoachById, MESSENGER_URL } from "../config";
 import {
   type BookingState,
   DEFAULT_PAIN_TRACK,
   DEFAULT_PROGRAM_PHASE,
   fromISO,
+  getPayMethodLabel,
   getProgram,
   isCourtRentalMode,
   JUMP_CURRICULUM,
   PAIN_TRACKS,
-  PAY_METHODS,
   peso,
   toCm,
 } from "../data";
-import { portalApiCall, type JumpLogRecord, type PortalDataResponse } from "../lib/api";
+import {
+  fetchHealthStatus,
+  portalApiCall,
+  type JumpLogRecord,
+  type PortalDataResponse,
+  type PortalOtpRequestResponse,
+} from "../lib/api";
 import type { Route } from "../router";
 import {
-  savePortalAuth,
+  clearOwnSessionTicket,
   setPreviewPain,
   togglePreviewDrill,
   useSessionStore,
@@ -131,7 +139,7 @@ function ProgressChart({ logs }: { logs: JumpLogRecord[] }) {
             {cur.weekLabel} · {cur.recordedDate}
           </strong>
           <p className="muted" style={{ margin: "0.2rem 0 0", fontSize: "0.84rem" }}>
-            Reach {cur.standingReachCm} cm · Max touch {maxTouchCm} cm · Logged by {curCoach.name}
+            Reach {cur.standingReachCm} cm · Max touch {maxTouchCm} cm · {cur.coachVerified ? `Verified by ${curCoach.name}` : `Self-logged (${curCoach.name})`}
           </p>
         </div>
         <div
@@ -257,26 +265,35 @@ function ProgressChart({ logs }: { logs: JumpLogRecord[] }) {
 export default function Dashboard({
   booking,
   go,
+  onPortalSignOut,
 }: {
   booking?: BookingState;
   go: (r: Route, q?: string) => void;
+  onPortalSignOut?: () => void;
 }) {
   const {
     completedDrills: previewDrills,
     morningPainScore: previewPain,
     activePainTrackId: previewTrack,
-    portalAuth,
     lastTicket,
   } = useSessionStore();
 
+  const [authMode, setAuthMode] = useState<"otp" | "credentials">("credentials");
+  const [formStartedAt] = useState(() => Date.now());
+  const [honeypot, setHoneypot] = useState("");
   const [ticketInput, setTicketInput] = useState(
-    portalAuth?.bookingNumber || booking?.bookingNumber || lastTicket?.bookingNumber || ""
+    booking?.bookingNumber || lastTicket?.bookingNumber || ""
   );
-  const [verifyInput, setVerifyInput] = useState(
-    portalAuth?.contactVerify || booking?.athlete.email || lastTicket?.email || ""
-  );
+  const [emailInput, setEmailInput] = useState(booking?.athlete.email || "");
+  const [phoneInput, setPhoneInput] = useState(booking?.athlete.phone || "");
+  const [otpInput, setOtpInput] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [portalData, setPortalData] = useState<PortalDataResponse | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [portalActionError, setPortalActionError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const [portalTab, setPortalTab] = useState<PortalTab>("program");
@@ -295,43 +312,118 @@ export default function Dashboard({
   const [videoCoachId, setVideoCoachId] = useState<CoachId>("ralph");
   const [videoSavedBanner, setVideoSavedBanner] = useState<string | null>(null);
 
-  // Auto-load portal if user has saved credentials from current browser session
+  const applyPortalSessionData = (res: PortalDataResponse) => {
+    if (res.authMode) setAuthMode(res.authMode);
+    setPortalData(res);
+    setPortalActionError(null);
+    setNewReachCm(String(res.booking.standingReachCm || 233));
+    setNewVertCm(String(Math.max(50, Math.round(toCm(res.booking.currentVerticalIn || 28)))));
+    setLogCoachId(res.booking.coachId);
+    setVideoCoachId(res.booking.coachId);
+  };
+
+  // Discover active portal auth mode & restore HttpOnly portal cookie session if signed in
   useEffect(() => {
-    if (!portalAuth || portalData) return;
     let cancelled = false;
-    setLoading(true);
-    portalApiCall({
-      action: "lookup",
-      bookingNumber: portalAuth.bookingNumber,
-      contactVerify: portalAuth.contactVerify,
-    })
+    fetchHealthStatus()
+      .then((health) => {
+        if (!cancelled && health?.portalAuthMode) {
+          setAuthMode(health.portalAuthMode);
+        }
+      })
+      .catch(() => {});
+
+    portalApiCall<{ authenticated?: boolean } & Partial<PortalDataResponse>>({ action: "session" })
       .then((res) => {
-        if (!cancelled) {
-          setPortalData(res);
-          setNewReachCm(String(res.booking.standingReachCm));
-          setNewVertCm(String(Math.max(50, Math.round(toCm(res.booking.currentVerticalIn || 28)))));
-          setLogCoachId(res.booking.coachId);
-          setVideoCoachId(res.booking.coachId);
+        if (!cancelled && res?.authMode) setAuthMode(res.authMode);
+        if (!cancelled && res?.booking) {
+          applyPortalSessionData(res as PortalDataResponse);
         }
       })
       .catch(() => {
-        if (!cancelled) savePortalAuth(null);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        // Unsigned browser stays in preview/sign-in state
       });
+
     return () => {
       cancelled = true;
     };
-  }, [portalAuth, portalData]);
+  }, []);
 
-  const handleUnlockSubmit = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const t = window.setTimeout(() => setResendCooldownSec((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldownSec]);
+
+  const handleRequestOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setLookupError(null);
+    setOtpNotice(null);
+    const code = ticketInput.trim().toUpperCase();
+    const email = emailInput.trim().toLowerCase();
+    if (!BOOKING_CODE_REGEX.test(code) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setLookupError("Enter your FAZ ticket code and the email address used at checkout.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await portalApiCall<PortalOtpRequestResponse>({
+        action: "request_otp",
+        bookingNumber: code,
+        email,
+        _hp: honeypot,
+        _startedAt: formStartedAt,
+        turnstileToken,
+      });
+      if (res.authMode) setAuthMode(res.authMode);
+      setOtpSent(true);
+      setResendCooldownSec(60);
+      setOtpNotice(res.message);
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : "Could not send verification code.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setLookupError(null);
     const code = ticketInput.trim().toUpperCase();
-    const verifier = verifyInput.trim();
-    if (!/^FAZ-\d{6}-[A-Z0-9]{4}$/.test(code) || verifier.length < 4) {
-      setLookupError("Enter your ticket code (for example FAZ-261205-A1B2) and registered email or mobile last 4 digits.");
+    const email = emailInput.trim().toLowerCase();
+    const otpCode = otpInput.replace(/\D/g, "");
+    if (!BOOKING_CODE_REGEX.test(code) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || otpCode.length !== 6) {
+      setLookupError("Enter your ticket code, registered email, and 6-digit verification code.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await portalApiCall({
+        action: "verify_otp",
+        bookingNumber: code,
+        email,
+        otpCode,
+      });
+      setOtpInput("");
+      setOtpSent(false);
+      setOtpNotice(null);
+      applyPortalSessionData(res);
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : "Invalid or expired verification code.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCredentialsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLookupError(null);
+    const code = ticketInput.trim().toUpperCase();
+    const email = emailInput.trim().toLowerCase();
+    const fullPhone = phoneInput.trim();
+    const phoneDigits = fullPhone.replace(/\D/g, "");
+    if (!BOOKING_CODE_REGEX.test(code) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || phoneDigits.length < 10) {
+      setLookupError("Enter your ticket code, registered email, and full 11-digit Philippine mobile number.");
       return;
     }
     setLoading(true);
@@ -339,25 +431,33 @@ export default function Dashboard({
       const res = await portalApiCall({
         action: "lookup",
         bookingNumber: code,
-        contactVerify: verifier,
+        email,
+        fullPhone,
+        _hp: honeypot,
+        _startedAt: formStartedAt,
+        turnstileToken,
       });
-      savePortalAuth({ bookingNumber: code, contactVerify: verifier });
-      setPortalData(res);
-      setNewReachCm(String(res.booking.standingReachCm));
-      setNewVertCm(String(Math.max(50, Math.round(toCm(res.booking.currentVerticalIn || 28)))));
-      setLogCoachId(res.booking.coachId);
-      setVideoCoachId(res.booking.coachId);
+      applyPortalSessionData(res);
     } catch (err) {
-      setLookupError(err instanceof Error ? err.message : "Could not verify ticket.");
+      setLookupError(err instanceof Error ? err.message : "Could not verify ticket credentials.");
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSignOutPortal = () => {
-    savePortalAuth(null);
+  const handleSignOutPortal = async () => {
+    await portalApiCall({ action: "logout" }).catch(() => {});
+    clearOwnSessionTicket();
     setPortalData(null);
+    setTicketInput("");
+    setEmailInput("");
+    setPhoneInput("");
+    setOtpInput("");
+    setOtpSent(false);
+    setOtpNotice(null);
     setLookupError(null);
+    setPortalActionError(null);
+    onPortalSignOut?.();
   };
 
   const isUnlocked = Boolean(portalData);
@@ -395,47 +495,45 @@ export default function Dashboard({
   const isPhaseGated = activePhase.phaseNumber > 1 && !isPaidEntitled;
 
   const handleToggleDrill = async (drillId: string) => {
-    if (!portalAuth || !portalData) {
+    if (!portalData) {
       togglePreviewDrill(drillId);
       return;
     }
     if (!isPaidEntitled) return;
+    setPortalActionError(null);
     try {
       const updated = await portalApiCall({
         action: "toggle_drill",
-        bookingNumber: portalAuth.bookingNumber,
-        contactVerify: portalAuth.contactVerify,
         drillId,
       });
       setPortalData(updated);
-    } catch {
-      // Keep UI safe
+    } catch (err) {
+      setPortalActionError(err instanceof Error ? err.message : "Could not save drill progress.");
     }
   };
 
   const handleSetPain = async (score?: number, trackId?: "healthy" | "patellar" | "achilles") => {
-    if (!portalAuth || !portalData) {
+    if (!portalData) {
       setPreviewPain(score ?? previewPain, trackId);
       return;
     }
     if (!isPaidEntitled) return;
+    setPortalActionError(null);
     try {
       const updated = await portalApiCall({
         action: "set_pain",
-        bookingNumber: portalAuth.bookingNumber,
-        contactVerify: portalAuth.contactVerify,
         ...(score !== undefined ? { score } : {}),
         ...(trackId !== undefined ? { trackId } : {}),
       });
       setPortalData(updated);
-    } catch {
-      // Keep UI safe
+    } catch (err) {
+      setPortalActionError(err instanceof Error ? err.message : "Could not save tendon track setting.");
     }
   };
 
   const handleAddJumpLog = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!portalAuth || !portalData || !isPaidEntitled) return;
+    if (!portalData || !isPaidEntitled) return;
     const cmVal = Number(newVertCm);
     const vertIn = toInFromCm(cmVal);
     const reach = Number(newReachCm) || portalData.booking.standingReachCm;
@@ -444,14 +542,12 @@ export default function Dashboard({
     try {
       const updated = await portalApiCall({
         action: "add_jump_log",
-        bookingNumber: portalAuth.bookingNumber,
-        contactVerify: portalAuth.contactVerify,
         verticalInches: vertIn,
         standingReachCm: reach,
         coachId: logCoachId,
         coachNote:
           newNote.trim() ||
-          `Portal jump test logged: ${cmVal.toFixed(1)} cm (${vertIn.toFixed(1)} in) verified with ${getCoachById(logCoachId).name}.`,
+          `Portal jump test logged: ${cmVal.toFixed(1)} cm (${vertIn.toFixed(1)} in) with ${getCoachById(logCoachId).name}.`,
       });
       setPortalData(updated);
       setNewNote("");
@@ -463,7 +559,7 @@ export default function Dashboard({
 
   const handleVideoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!portalAuth || !portalData || !isPaidEntitled) return;
+    if (!portalData || !isPaidEntitled) return;
     if (clipTitle.trim().length < 3 || videoUrlOrNote.trim().length < 5) {
       setVideoSavedBanner("Enter a clip title and a valid link or note.");
       return;
@@ -471,8 +567,6 @@ export default function Dashboard({
     try {
       const updated = await portalApiCall({
         action: "submit_video",
-        bookingNumber: portalAuth.bookingNumber,
-        contactVerify: portalAuth.contactVerify,
         clipTitle: clipTitle.trim(),
         videoUrlOrNote: videoUrlOrNote.trim(),
         coachId: videoCoachId,
@@ -594,51 +688,182 @@ export default function Dashboard({
         )}
 
         {!isUnlocked ? (
-          <form
-            onSubmit={handleUnlockSubmit}
-            style={{
-              display: "grid",
-              gap: "0.85rem",
-              paddingTop: "1rem",
-              borderTop: "1px solid var(--fa-border)",
-            }}
-          >
-            <p className="muted" style={{ fontSize: "0.86rem", lineHeight: 1.5 }}>
-              Booked a session, court rental, or the 8-Week Program? Unlock your personal pass and training logs with your ticket code and email (or mobile last 4 digits). Visitors can preview all 3 curriculum phases and tendon protocols below.
-            </p>
-            <div className="field-row">
-              <div className="field">
-                <label htmlFor="portal-code">Booking ticket code</label>
-                <input
-                  id="portal-code"
-                  type="text"
-                  placeholder="FAZ-261205-A1B2"
-                  value={ticketInput}
-                  onChange={(e) => setTicketInput(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="portal-verify">Registered email or mobile last 4 digits</label>
-                <input
-                  id="portal-verify"
-                  type="text"
-                  placeholder="athlete@email.com or 1190"
-                  value={verifyInput}
-                  onChange={(e) => setVerifyInput(e.target.value)}
-                />
-              </div>
-            </div>
-            {lookupError && (
-              <p className="field-error" role="alert" style={{ margin: 0 }}>
-                {lookupError}
+          authMode === "otp" ? (
+            <form
+              onSubmit={otpSent ? handleVerifyOtp : handleRequestOtp}
+              style={{
+                display: "grid",
+                gap: "0.85rem",
+                paddingTop: "1rem",
+                borderTop: "1px solid var(--fa-border)",
+              }}
+            >
+              <p className="muted" style={{ fontSize: "0.86rem", lineHeight: 1.5, margin: 0 }}>
+                Booked a session, court rental, or the 8-Week Program? Sign in with your ticket code and registered email for a 6-digit login code. Visitors can preview Phase 1 drills and tendon protocols below; Phases 2 and 3 unlock with a confirmed pass.
               </p>
-            )}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.65rem" }}>
-              <button type="submit" className="fa-btn fa-btn--primary fa-btn--small" disabled={loading}>
-                {loading ? "Verifying ticket..." : "Unlock My Portal"}
-              </button>
-            </div>
-          </form>
+              <div className="field-row">
+                <div className="field">
+                  <label htmlFor="portal-code">Booking ticket code</label>
+                  <input
+                    id="portal-code"
+                    type="text"
+                    placeholder="FAZ-261211-A1B2C3D4"
+                    disabled={otpSent}
+                    value={ticketInput}
+                    onChange={(e) => setTicketInput(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="portal-email">Registered email address</label>
+                  <input
+                    id="portal-email"
+                    type="email"
+                    inputMode="email"
+                    placeholder="athlete@email.com"
+                    disabled={otpSent}
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                  />
+                </div>
+              </div>
+              {!otpSent ? (
+                <>
+                  <div style={{ position: "absolute", left: "-9999px", width: "1px", height: "1px", overflow: "hidden" }} aria-hidden="true">
+                    <label htmlFor="portal-website-otp">Leave empty</label>
+                    <input id="portal-website-otp" type="text" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+                  </div>
+                  <TurnstileWidget onToken={setTurnstileToken} />
+                </>
+              ) : (
+                <div className="field">
+                  <label htmlFor="portal-otp">6-digit email verification code</label>
+                  <input
+                    id="portal-otp"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder="123456"
+                    value={otpInput}
+                    onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  />
+                </div>
+              )}
+              {otpNotice && (
+                <p role="status" style={{ margin: 0, color: "var(--fa-green)", fontSize: "0.85rem" }}>
+                  {otpNotice}
+                </p>
+              )}
+              {lookupError && (
+                <p className="field-error" role="alert" style={{ margin: 0 }}>
+                  {lookupError}
+                </p>
+              )}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.65rem" }}>
+                <button type="submit" className="fa-btn fa-btn--primary fa-btn--small" disabled={loading}>
+                  {loading
+                    ? otpSent
+                      ? "Checking code..."
+                      : "Sending code..."
+                    : otpSent
+                      ? "Verify & Unlock Portal"
+                      : "Send 6-Digit Sign-In Code"}
+                </button>
+                {otpSent && (
+                  <>
+                    <button
+                      type="button"
+                      className="fa-btn fa-btn--ghost fa-btn--small"
+                      disabled={loading || resendCooldownSec > 0}
+                      onClick={() => void handleRequestOtp()}
+                    >
+                      {resendCooldownSec > 0 ? `Resend in ${resendCooldownSec}s` : "Resend code"}
+                    </button>
+                    <button
+                      type="button"
+                      className="fa-btn fa-btn--ghost fa-btn--small"
+                      onClick={() => {
+                        setOtpSent(false);
+                        setOtpInput("");
+                        setOtpNotice(null);
+                        setLookupError(null);
+                      }}
+                    >
+                      Change ticket
+                    </button>
+                  </>
+                )}
+              </div>
+            </form>
+          ) : (
+            <form
+              onSubmit={handleCredentialsSubmit}
+              style={{
+                display: "grid",
+                gap: "0.85rem",
+                paddingTop: "1rem",
+                borderTop: "1px solid var(--fa-border)",
+              }}
+            >
+              <p className="muted" style={{ fontSize: "0.86rem", lineHeight: 1.5, margin: 0 }}>
+                Booked a session, court rental, or the 8-Week Program? Unlock your personal pass and training logs with your ticket code, registered email, and full mobile number. Visitors can preview Phase 1 drills and tendon protocols below; Phases 2 and 3 unlock with a confirmed pass.
+              </p>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 13rem), 1fr))",
+                  gap: "0.75rem",
+                }}
+              >
+                <div className="field">
+                  <label htmlFor="portal-code">Booking ticket code</label>
+                  <input
+                    id="portal-code"
+                    type="text"
+                    placeholder="FAZ-261211-A1B2C3D4"
+                    value={ticketInput}
+                    onChange={(e) => setTicketInput(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="portal-email">Registered email</label>
+                  <input
+                    id="portal-email"
+                    type="email"
+                    inputMode="email"
+                    placeholder="athlete@email.com"
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="portal-phone">Registered mobile number</label>
+                  <input
+                    id="portal-phone"
+                    type="tel"
+                    inputMode="tel"
+                    placeholder="0917 482 1190"
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div style={{ position: "absolute", left: "-9999px", width: "1px", height: "1px", overflow: "hidden" }} aria-hidden="true">
+                <label htmlFor="portal-website-cred">Leave empty</label>
+                <input id="portal-website-cred" type="text" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+              </div>
+              <TurnstileWidget onToken={setTurnstileToken} />
+              {lookupError && (
+                <p className="field-error" role="alert" style={{ margin: 0 }}>
+                  {lookupError}
+                </p>
+              )}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.65rem" }}>
+                <button type="submit" className="fa-btn fa-btn--primary fa-btn--small" disabled={loading}>
+                  {loading ? "Verifying ticket..." : "Unlock My Portal"}
+                </button>
+              </div>
+            </form>
+          )
         ) : isRentalPass && portalData ? (
           <div
             style={{
@@ -727,6 +952,23 @@ export default function Dashboard({
           </div>
         )}
       </header>
+
+      {portalActionError && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: "1rem",
+            padding: "0.85rem 1rem",
+            borderRadius: "0.5rem",
+            border: "1px solid var(--fa-danger)",
+            background: "rgba(239, 68, 68, 0.08)",
+            color: "#fca5a5",
+            fontSize: "0.86rem",
+          }}
+        >
+          {portalActionError}
+        </div>
+      )}
 
       {/* Switchable Tabs */}
       <div
@@ -1303,7 +1545,7 @@ export default function Dashboard({
           {!isUnlocked || !portalData ? (
             <div style={{ paddingTop: "1.15rem", display: "grid", gap: "0.75rem" }}>
               <p className="muted" style={{ fontSize: "0.9rem" }}>
-                Video review submissions and personal ticket records are protected. Enter your booking ticket code and email or mobile last 4 digits at the top of this page to unlock your queue.
+                Video review submissions and personal ticket records stay protected. Sign in above with your booking ticket code and registered email to unlock your queue.
               </p>
               <div>
                 <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => go("book")}>
@@ -1430,7 +1672,7 @@ export default function Dashboard({
                   </span>
                   <span className="muted" style={{ fontSize: "0.82rem" }}>
                     Coach: {assignedCoach.name} · {peso(portalData.booking.totalAmountPhp)} (
-                    {PAY_METHODS.find((m) => m.id === portalData.booking.paymentMethod)?.name ?? "Transfer"})
+                    {getPayMethodLabel(portalData.booking.paymentMethod)})
                   </span>
                 </article>
 

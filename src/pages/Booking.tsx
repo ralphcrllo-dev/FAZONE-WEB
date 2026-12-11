@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { MAX_ATHLETE_AGE, MIN_ATHLETE_AGE } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
 import { COACHES, type CoachId, getCoachById } from "../config";
 import {
@@ -47,23 +48,40 @@ const TAKEOFF_OPTIONS: TakeoffStyle[] = ["One-Foot Jumper", "Two-Foot Jumper", "
 
 type Errors = Partial<Record<keyof AthleteInfo, string>>;
 
+function normalizePhDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("63") && digits.length === 12) return `0${digits.slice(2)}`;
+  if (digits.startsWith("9") && digits.length === 10) return `0${digits}`;
+  return digits;
+}
+
 function validate(a: AthleteInfo, isCourtRental: boolean): Errors {
   const e: Errors = {};
   if (a.fullName.trim().length < 2) {
     e.fullName = "Enter the contact full name.";
   }
   const age = Number(a.age);
-  if (!a.age.trim() || !Number.isInteger(age) || age < 5 || age > 85) {
-    e.age = "Enter an age between 5 and 85.";
-  } else if (age < 18 && !a.guardianConsent) {
-    e.guardianConsent = "Participants under 18 require parent or guardian consent.";
+  if (!a.age.trim() || !Number.isInteger(age) || age < MIN_ATHLETE_AGE || age > MAX_ATHLETE_AGE) {
+    e.age = `Enter an age between ${MIN_ATHLETE_AGE} and ${MAX_ATHLETE_AGE}.`;
+  } else if (age < 18) {
+    if (a.guardianName.trim().length < 2) {
+      e.guardianName = "Enter Parent or Legal Guardian full name for athletes under 18.";
+    }
+    if (!/^09\d{9}$/.test(normalizePhDigits(a.guardianPhone))) {
+      e.guardianPhone = "Enter a valid 11-digit Philippine mobile number for the parent or guardian.";
+    }
+    if (!a.guardianConsent) {
+      e.guardianConsent = "Participants under 18 require parent or legal guardian consent.";
+    }
   }
-  const digits = a.phone.replace(/[\s-]/g, "");
-  if (!/^(\+?63|0)?9\d{9}$/.test(digits)) {
+  if (!/^09\d{9}$/.test(normalizePhDigits(a.phone))) {
     e.phone = "Enter a Philippine mobile number such as 0917 482 1190.";
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(a.email.trim())) {
     e.email = "Enter a valid email address for your booking ticket.";
+  }
+  if (!a.privacyConsent) {
+    e.privacyConsent = "Accept the RA 10173 Privacy Notice and Training Waiver to proceed.";
   }
   if (!isCourtRental) {
     if (!a.sport) {
@@ -114,11 +132,8 @@ function getManilaClock(): { todayIso: string; minutesNow: number } {
 }
 
 function Calendar({ value, onPick }: { value: string | null; onPick: (iso: string) => void }) {
-  const today = useMemo(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }, []);
+  const { todayIso } = getManilaClock();
+  const today = useMemo(() => fromISO(todayIso), [todayIso]);
   const [cursor, setCursor] = useState(() => {
     const base = value ? fromISO(value) : today;
     return new Date(base.getFullYear(), base.getMonth(), 1);
@@ -233,6 +248,7 @@ export default function Booking({
   const [coachLockedByUser, setCoachLockedByUser] = useState(false);
   const [slotsData, setSlotsData] = useState<SlotAvailabilityResponse | null>(null);
   const [slotsLoading, setSlotsLoading] = useState(false);
+  const [slotsError, setSlotsError] = useState<string | null>(null);
 
   const program = getProgram(booking.programId);
   const isDigitalOnly = program?.mode === "DIGITAL_PROGRAM";
@@ -241,27 +257,28 @@ export default function Booking({
   const activeChannel =
     SOURCE_CHANNELS.find((c) => c.id === booking.athlete.sourceChannel) ?? DEFAULT_SOURCE_CHANNEL;
 
+  const loadSlots = useCallback(async () => {
+    if (!booking.date || !booking.programId || isDigitalOnly) return;
+    setSlotsLoading(true);
+    setSlotsError(null);
+    try {
+      const res = await fetchPublicSlots(booking.date, booking.programId);
+      setSlotsData(res);
+    } catch {
+      setSlotsData(null);
+      setSlotsError("Could not confirm live facility availability. Retry before choosing a time.");
+    } finally {
+      setSlotsLoading(false);
+    }
+  }, [booking.date, booking.programId, isDigitalOnly]);
+
   // Fetch server slot capacities whenever step === 2 and a facility date is picked
   useEffect(() => {
     if (step !== 2 || !booking.date || !booking.programId || isDigitalOnly) {
       return;
     }
-    let cancelled = false;
-    setSlotsLoading(true);
-    fetchPublicSlots(booking.date, booking.programId)
-      .then((res) => {
-        if (!cancelled) setSlotsData(res);
-      })
-      .catch(() => {
-        if (!cancelled) setSlotsData(null);
-      })
-      .finally(() => {
-        if (!cancelled) setSlotsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [step, booking.date, booking.programId, isDigitalOnly]);
+    void loadSlots();
+  }, [step, booking.date, booking.programId, isDigitalOnly, loadSlots]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "auto" });
@@ -311,7 +328,7 @@ export default function Booking({
       const { todayIso } = getManilaClock();
       nextPatch.date = todayIso;
       nextPatch.time = DIGITAL_SLOT_LABEL;
-      if (booking.method === "cash") nextPatch.method = "qrph";
+      nextPatch.method = "qrph";
     } else if (booking.time === DIGITAL_SLOT_LABEL) {
       nextPatch.time = null;
     }
@@ -336,7 +353,7 @@ export default function Booking({
       update({
         date: todayIso,
         time: DIGITAL_SLOT_LABEL,
-        method: booking.method === "cash" ? "qrph" : booking.method,
+        method: booking.method && booking.method !== "cash" ? booking.method : "qrph",
       });
       setStep(3);
       return;
@@ -604,13 +621,35 @@ export default function Booking({
                 Checking live Thunderbird court slot availability...
               </p>
             )}
+            {slotsError && (
+              <div
+                role="alert"
+                style={{
+                  marginBottom: "0.85rem",
+                  padding: "0.85rem 1rem",
+                  borderRadius: "var(--corner-md)",
+                  border: "1px solid var(--fa-danger)",
+                  background: "rgba(239, 68, 68, 0.08)",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "0.65rem",
+                }}
+              >
+                <span style={{ fontSize: "0.86rem" }}>{slotsError}</span>
+                <button type="button" className="fa-btn fa-btn--ghost fa-btn--small" onClick={() => void loadSlots()}>
+                  Retry slot check
+                </button>
+              </div>
+            )}
             <div className="slots" role="radiogroup" aria-label="Time slot">
               {TIME_SLOTS.map((t) => {
                 const maxCap = slotsData?.maxCapacity ?? program?.maxCapacity ?? 2;
                 const serverSlot = slotsData?.slots[t];
                 const remaining = serverSlot ? serverSlot.remaining : maxCap;
                 const isTodayPast = booking.date === todayIso && parseSlotMinutes(t) <= minutesNow + 15;
-                const disabled = remaining === 0 || isTodayPast;
+                const disabled = Boolean(slotsError) || remaining === 0 || isTodayPast;
                 const sel = booking.time === t && !disabled;
                 return (
                   <button
@@ -646,23 +685,36 @@ export default function Booking({
         {step === 3 && (
           <form className="athlete-form" noValidate onSubmit={(e) => e.preventDefault()}>
             <div className="field-row">
-              <Field label="Full name" htmlFor="athlete-fullName" error={show("fullName")}>
+              <Field label={isCourtRental ? "Lead renter full name" : "Athlete full name"} htmlFor="athlete-fullName" error={show("fullName")}>
                 <input type="text" autoComplete="name" placeholder="Juan Dela Cruz" {...bind("fullName")} />
               </Field>
-              <Field label="Age" htmlFor="athlete-age" error={show("age")}>
-                <input type="number" inputMode="numeric" min={5} max={85} placeholder="20" {...bind("age")} />
+              <Field label={`Age (all ages ${MIN_ATHLETE_AGE}-${MAX_ATHLETE_AGE})`} htmlFor="athlete-age" error={show("age")}>
+                <input type="number" inputMode="numeric" min={MIN_ATHLETE_AGE} max={MAX_ATHLETE_AGE} placeholder="20" {...bind("age")} />
               </Field>
             </div>
 
             {needsGuardian && (
               <div
                 style={{
-                  padding: "0.9rem 1rem",
+                  padding: "1rem",
                   borderRadius: "var(--corner-md)",
-                  border: show("guardianConsent") ? "1px solid var(--fa-danger)" : "1px solid var(--fa-border-strong)",
+                  border:
+                    show("guardianConsent") || show("guardianName") || show("guardianPhone")
+                      ? "1px solid var(--fa-danger)"
+                      : "1px solid var(--fa-border-strong)",
                   background: "var(--fa-surface-raised)",
+                  display: "grid",
+                  gap: "0.85rem",
                 }}
               >
+                <div className="field-row">
+                  <Field label="Parent / legal guardian full name" htmlFor="athlete-guardianName" error={show("guardianName")}>
+                    <input type="text" placeholder="Elena Dela Cruz" {...bind("guardianName")} />
+                  </Field>
+                  <Field label="Guardian mobile number" htmlFor="athlete-guardianPhone" error={show("guardianPhone")}>
+                    <input type="tel" inputMode="tel" placeholder="0917 482 1190" {...bind("guardianPhone")} />
+                  </Field>
+                </div>
                 <label style={{ display: "flex", alignItems: "flex-start", gap: "0.65rem", cursor: "pointer", fontSize: "0.86rem" }}>
                   <input
                     id="athlete-guardianConsent"
@@ -675,7 +727,7 @@ export default function Booking({
                     style={{ width: "1.15rem", height: "1.15rem", accentColor: "var(--fa-green)", marginTop: "0.15rem" }}
                   />
                   <span>
-                    I confirm a parent or legal guardian approves participation in FA Zone jump training for this athlete under 18.
+                    I confirm I am the parent or legal guardian approving FA Zone participation and biometric intake for this athlete under 18.
                   </span>
                 </label>
                 {show("guardianConsent") && (
@@ -834,11 +886,39 @@ export default function Booking({
               />
             </Field>
 
-            <p className="form-note">
-              {isCourtRental
-                ? "Your details remain private under RA 10173 and confirm your Thunderbird court reservation."
-                : `Your details remain private under the Philippine Data Privacy Act (RA 10173). ${assignedCoach.name} uses them to calibrate plyometric contact volume and lifting loads.`}
-            </p>
+            <div
+              style={{
+                padding: "0.95rem 1rem",
+                borderRadius: "var(--corner-md)",
+                border: show("privacyConsent") ? "1px solid var(--fa-danger)" : "1px solid var(--fa-border)",
+                background: "var(--fa-surface-raised)",
+                display: "grid",
+                gap: "0.45rem",
+              }}
+            >
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "0.65rem", cursor: "pointer", fontSize: "0.84rem", lineHeight: 1.48 }}>
+                <input
+                  id="athlete-privacyConsent"
+                  type="checkbox"
+                  checked={booking.athlete.privacyConsent}
+                  onChange={(e) => {
+                    setTouched((t) => ({ ...t, privacyConsent: true }));
+                    setAthlete("privacyConsent", e.target.checked);
+                  }}
+                  style={{ width: "1.15rem", height: "1.15rem", accentColor: "var(--fa-green)", marginTop: "0.15rem" }}
+                />
+                <span>
+                  {isCourtRental
+                    ? "I consent under the Philippine Data Privacy Act (RA 10173) to FA Zone processing my contact details for this Thunderbird court reservation, and accept the Physical Assumption-of-Risk Waiver and Online Transfer Policy."
+                    : `I consent under the Philippine Data Privacy Act (RA 10173) for ${assignedCoach.name} and FA Zone coaches to process my biometric and training details, and accept the Non-Medical Coaching Waiver and Online Payment Policy.`}
+                </span>
+              </label>
+              {show("privacyConsent") && (
+                <p className="field-error" role="alert" style={{ margin: 0 }}>
+                  {show("privacyConsent")}
+                </p>
+              )}
+            </div>
           </form>
         )}
 
@@ -867,6 +947,15 @@ export default function Booking({
                     : `${booking.athlete.fullName}, Age ${booking.athlete.age} · ${booking.athlete.sport}`,
                   3,
                 ],
+                ...(Number(booking.athlete.age) < 18
+                  ? [
+                      [
+                        "Parent / guardian",
+                        `${booking.athlete.guardianName} (${booking.athlete.guardianPhone})`,
+                        3,
+                      ],
+                    ]
+                  : []),
                 ...(isCourtRental
                   ? []
                   : [

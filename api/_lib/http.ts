@@ -10,6 +10,14 @@ export type ApiRequest = IncomingMessage & {
 export type ApiResponse = ServerResponse;
 
 export function getClientIp(req: ApiRequest): string {
+  const vercelIp = req.headers["x-vercel-forwarded-for"];
+  if (typeof vercelIp === "string" && vercelIp.trim()) {
+    return vercelIp.split(",")[0]?.trim() || "unknown";
+  }
+  const realIp = req.headers["x-real-ip"];
+  if (typeof realIp === "string" && realIp.trim()) {
+    return realIp.trim();
+  }
   const fwd = req.headers["x-forwarded-for"];
   if (typeof fwd === "string" && fwd.trim()) {
     return fwd.split(",")[0]?.trim() || "unknown";
@@ -17,11 +25,31 @@ export function getClientIp(req: ApiRequest): string {
   if (Array.isArray(fwd) && fwd[0]) {
     return fwd[0].split(",")[0]?.trim() || "unknown";
   }
-  const realIp = req.headers["x-real-ip"];
-  if (typeof realIp === "string" && realIp.trim()) {
-    return realIp.trim();
-  }
   return req.socket?.remoteAddress || "127.0.0.1";
+}
+
+export function verifySameOriginRequest(req: ApiRequest): { ok: true } | { ok: false; error: string } {
+  const fetchSite = req.headers["sec-fetch-site"];
+  if (typeof fetchSite === "string" && fetchSite.toLowerCase() === "cross-site") {
+    return { ok: false, error: "Cross-site state-changing request rejected." };
+  }
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (typeof origin === "string" && origin.trim() && typeof host === "string" && host.trim()) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (originHost !== host.toLowerCase()) {
+        return { ok: false, error: "Request origin mismatch." };
+      }
+    } catch {
+      return { ok: false, error: "Invalid request origin header." };
+    }
+  }
+  const ct = req.headers["content-type"];
+  if (typeof ct === "string" && ct.trim() && !ct.toLowerCase().includes("application/json")) {
+    return { ok: false, error: "Expected application/json content type." };
+  }
+  return { ok: true };
 }
 
 export function getQueryMap(req: ApiRequest): URLSearchParams {
@@ -89,8 +117,17 @@ export async function readRawBody(
 }
 
 export async function readJsonBody(req: ApiRequest): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; error: string }> {
+  const declaredLen = Number(req.headers["content-length"]);
+  if (Number.isFinite(declaredLen) && declaredLen > DEFAULT_MAX_BODY_BYTES) {
+    return { ok: false, error: `Payload exceeds ${Math.round(DEFAULT_MAX_BODY_BYTES / 1024)} KB limit.` };
+  }
+
   if (req.body !== undefined && typeof req.body !== "string" && !Buffer.isBuffer(req.body)) {
     if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+      const serializedBytes = Buffer.byteLength(JSON.stringify(req.body), "utf8");
+      if (serializedBytes > DEFAULT_MAX_BODY_BYTES) {
+        return { ok: false, error: `Payload exceeds ${Math.round(DEFAULT_MAX_BODY_BYTES / 1024)} KB limit.` };
+      }
       return { ok: true, data: req.body as Record<string, unknown> };
     }
     return { ok: false, error: "Request body must be a JSON object." };

@@ -25,9 +25,18 @@ export const VALID_PROGRAM_IDS: readonly ProgramId[] = [
   "pickleball",
   "halfcourt",
 ] as const;
+// VALID_PAY_METHODS includes historical DB values for schema parity; active checkout uses ONLINE_MANUAL_PAY_METHODS
 export const VALID_PAY_METHODS: readonly PayMethodId[] = ["qrph", "dob", "maya", "gcash", "card", "cash"] as const;
+export const ONLINE_MANUAL_PAY_METHODS: readonly PayMethodId[] = ["qrph", "gcash", "maya", "dob"] as const;
 export const VALID_SOURCE_CHANNELS: readonly SourceChannelId[] = ["messenger", "instagram", "tiktok", "facebook", "walkin", "web"] as const;
 export const VALID_PAIN_TRACKS: readonly PainTrackId[] = ["healthy", "patellar", "achilles"] as const;
+
+export const MIN_ATHLETE_AGE = 4;
+export const MAX_ATHLETE_AGE = 99;
+export const BOOKING_HOLD_TTL_MS = 25 * 60 * 1000;
+export const MAX_UNPAID_ACTIVE_HOLDS = 2;
+export const CASH_HOLD_ENABLED = false;
+export const BOOKING_CODE_REGEX = /^FAZ-\d{6}-[A-Z0-9]{4,12}$/;
 
 // 1-hour court schedule blocks (8:00 AM - 8:00 PM Mon-Sat) prevent Coaching vs. Rental overlaps cleanly
 export const TIME_SLOTS = [

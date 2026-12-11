@@ -21,6 +21,11 @@ declare global {
 
 export default function TurnstileWidget({ onToken }: { onToken: (token: string) => void }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const onTokenRef = useRef(onToken);
+
+  useEffect(() => {
+    onTokenRef.current = onToken;
+  }, [onToken]);
 
   useEffect(() => {
     if (!TURNSTILE_SITE_KEY || !ref.current) return;
@@ -33,9 +38,9 @@ export default function TurnstileWidget({ onToken }: { onToken: (token: string) 
       widgetId = window.turnstile.render(ref.current, {
         sitekey: TURNSTILE_SITE_KEY,
         theme: "dark",
-        callback: (token) => onToken(token),
-        "expired-callback": () => onToken(""),
-        "error-callback": () => onToken(""),
+        callback: (token) => onTokenRef.current(token),
+        "expired-callback": () => onTokenRef.current(""),
+        "error-callback": () => onTokenRef.current(""),
       });
     };
 
@@ -62,7 +67,7 @@ export default function TurnstileWidget({ onToken }: { onToken: (token: string) 
         window.turnstile.remove(widgetId);
       }
     };
-  }, [onToken]);
+  }, []);
 
   if (!TURNSTILE_SITE_KEY) return null;
 

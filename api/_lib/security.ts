@@ -1,7 +1,11 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import {
+  CASH_HOLD_ENABLED,
   DIGITAL_SLOT_LABEL,
   findCatalogProgram,
+  MAX_ATHLETE_AGE,
+  MIN_ATHLETE_AGE,
+  ONLINE_MANUAL_PAY_METHODS,
   TIME_SLOTS,
   VALID_COACH_IDS,
   VALID_PAIN_TRACKS,
@@ -17,26 +21,40 @@ import {
 import { buildCookieHeader, getClientIp, parseCookies, type ApiRequest } from "./http.js";
 
 export const ADMIN_COOKIE_NAME = "fa_zone_admin_session";
+export const PORTAL_COOKIE_NAME = "fa_zone_portal_session";
 const ADMIN_SESSION_TTL_SEC = 8 * 60 * 60;
+const PORTAL_SESSION_TTL_SEC = 8 * 60 * 60;
+const MAX_BOOKING_HORIZON_DAYS = 90;
 
-// Sliding-window IP rate limiter (per cold-start/process; keeps bot bursts blocked)
-const rateBuckets = new Map<string, number[]>();
+interface RateBucketEntry {
+  ts: number[];
+  expiresAt: number;
+}
 
-export function checkRateLimit(bucket: string, ip: string, maxRequests: number, windowMs: number): { allowed: boolean; retryAfterSec: number } {
+// Sliding-window IP rate limiter with per-entry expiry tracking (fixes cross-bucket eviction)
+const rateBuckets = new Map<string, RateBucketEntry>();
+
+export function checkRateLimit(
+  bucket: string,
+  ip: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSec: number } {
   const now = Date.now();
   const key = `${bucket}:${ip}`;
-  const recent = (rateBuckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
+  const existing = rateBuckets.get(key);
+  const recent = (existing?.ts ?? []).filter((ts) => now - ts < windowMs);
   if (recent.length >= maxRequests) {
     const oldest = recent[0] ?? now;
     const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
-    rateBuckets.set(key, recent);
+    rateBuckets.set(key, { ts: recent, expiresAt: Math.max(existing?.expiresAt ?? 0, now + windowMs) });
     return { allowed: false, retryAfterSec };
   }
   recent.push(now);
-  rateBuckets.set(key, recent);
+  rateBuckets.set(key, { ts: recent, expiresAt: Math.max(existing?.expiresAt ?? 0, now + windowMs) });
   if (rateBuckets.size > 4000) {
-    for (const [k, list] of rateBuckets.entries()) {
-      if (list.every((ts) => now - ts >= windowMs)) rateBuckets.delete(k);
+    for (const [k, entry] of rateBuckets.entries()) {
+      if (entry.expiresAt <= now) rateBuckets.delete(k);
     }
   }
   return { allowed: true, retryAfterSec: 0 };
@@ -44,7 +62,6 @@ export function checkRateLimit(bucket: string, ip: string, maxRequests: number, 
 
 export function cleanText(value: unknown, maxLen: number): string {
   if (typeof value !== "string") return "";
-  // Strip control bytes and bidirectional overrides while keeping printable UTF-8
   return value
     .replace(/[\u0000-\u001F\u007F\u202A-\u202E]/g, " ")
     .replace(/\s+/g, " ")
@@ -64,7 +81,12 @@ export function parseStrictInt(value: unknown, min: number, max: number): number
 }
 
 export function parseStrictNumber(value: unknown, min: number, max: number): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value.trim()) : Number.NaN;
+  const n =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value.trim())
+        : Number.NaN;
   if (!Number.isFinite(n) || n < min || n > max) return null;
   return Math.round(n * 10) / 10;
 }
@@ -72,6 +94,18 @@ export function parseStrictNumber(value: unknown, min: number, max: number): num
 export function pickEnum<T extends string>(value: unknown, allowed: readonly T[]): T | null {
   if (typeof value !== "string") return null;
   return (allowed as readonly string[]).includes(value) ? (value as T) : null;
+}
+
+export function normalizePhMobileDigits(rawPhone: string): string {
+  const digits = rawPhone.replace(/\D/g, "");
+  if (digits.startsWith("63") && digits.length === 12) return `0${digits.slice(2)}`;
+  if (digits.startsWith("9") && digits.length === 10) return `0${digits}`;
+  return digits;
+}
+
+export function isValidPhMobile(rawPhone: string): boolean {
+  const clean = rawPhone.replace(/[\s-]/g, "");
+  return /^(\+?63|0)?9\d{9}$/.test(clean);
 }
 
 export function isValidIsoDate(iso: string): boolean {
@@ -106,6 +140,15 @@ export function getManilaNowParts(): { dateIso: string; minutesOfDay: number; da
   return { dateIso, minutesOfDay: hr * 60 + min, dayOfWeek };
 }
 
+export function isBeyondMaxHorizonManila(iso: string): boolean {
+  const manila = getManilaNowParts();
+  const todayMs = Date.parse(`${manila.dateIso}T00:00:00Z`);
+  const targetMs = Date.parse(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(todayMs) || !Number.isFinite(targetMs)) return true;
+  const diffDays = Math.round((targetMs - todayMs) / (24 * 60 * 60 * 1000));
+  return diffDays > MAX_BOOKING_HORIZON_DAYS;
+}
+
 export function parseSlotMinutes(slot: string): number | null {
   const match = /^(\d{1,2}):(\d{2})\s(AM|PM)$/.exec(slot.trim());
   if (!match) return null;
@@ -125,7 +168,7 @@ export function isClosedDateIso(iso: string): boolean {
   const m = parts[1];
   const d = parts[2];
   if (!y || !m || !d) return true;
-  return new Date(y, m - 1, d).getDay() === 0; // Sunday closed
+  return new Date(y, m - 1, d).getDay() === 0;
 }
 
 export function isPastDateOrSlotManila(iso: string, slot: string): boolean {
@@ -144,9 +187,8 @@ function sha256Equal(a: string, b: string): boolean {
   return timingSafeEqual(da, db);
 }
 
-const DEV_FALLBACK_SECRET = createHash("sha256")
-  .update(`fa-zone-dev-secret-${process.cwd()}`)
-  .digest("hex");
+// Random per-process fallback secret for unconfigured local dev only
+const DEV_EPHEMERAL_SECRET = randomBytes(32).toString("hex");
 
 function isProductionRuntime(): boolean {
   return process.env.VERCEL === "1" || process.env.NODE_ENV === "production";
@@ -156,24 +198,35 @@ export function getSigningSecret(): string | null {
   const envSecret = process.env.SESSION_SIGNING_SECRET?.trim();
   if (envSecret && envSecret.length >= 24) return envSecret;
   if (isProductionRuntime()) return null;
-  return DEV_FALLBACK_SECRET;
+  return DEV_EPHEMERAL_SECRET;
+}
+
+function deriveScopedKey(scope: "admin" | "portal" | "ticket" | "otp"): Buffer | null {
+  const secret = getSigningSecret();
+  if (!secret) return null;
+  return createHmac("sha256", secret).update(`fa-zone-scope:${scope}`).digest();
+}
+
+function getPasswordEpoch(): string {
+  const configured = process.env.COACH_ADMIN_PASSWORD?.trim() || "dev";
+  return createHash("sha256").update(`pwd-epoch:${configured}`).digest("hex").slice(0, 8);
 }
 
 const TICKET_TOKEN_TTL_SEC = 24 * 60 * 60;
 
 export function createTicketViewToken(bookingNumber: string): string | null {
-  const secret = getSigningSecret();
-  if (!secret) return null;
+  const key = deriveScopedKey("ticket");
+  if (!key) return null;
   const code = bookingNumber.trim().toUpperCase();
   const exp = Math.floor(Date.now() / 1000) + TICKET_TOKEN_TTL_SEC;
   const payload = `ticket.${code}.${exp}`;
-  const sig = createHmac("sha256", secret).update(payload).digest("hex");
+  const sig = createHmac("sha256", key).update(payload).digest("hex");
   return `${exp}.${sig}`;
 }
 
 export function verifyTicketViewToken(bookingNumber: string, token: string): boolean {
-  const secret = getSigningSecret();
-  if (!secret || !token) return false;
+  const key = deriveScopedKey("ticket");
+  if (!key || !token) return false;
   const code = bookingNumber.trim().toUpperCase();
   const dot = token.indexOf(".");
   if (dot <= 0) return false;
@@ -181,8 +234,60 @@ export function verifyTicketViewToken(bookingNumber: string, token: string): boo
   const sig = token.slice(dot + 1);
   const exp = Number(expStr);
   if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return false;
-  const expected = createHmac("sha256", secret).update(`ticket.${code}.${expStr}`).digest("hex");
+  const expected = createHmac("sha256", key).update(`ticket.${code}.${expStr}`).digest("hex");
   return sha256Equal(sig, expected);
+}
+
+export function generateSixDigitOtp(): string {
+  return String(randomInt(100000, 1000000));
+}
+
+export function hashPortalOtp(bookingNumber: string, otpCode: string): string | null {
+  const key = deriveScopedKey("otp");
+  if (!key) return null;
+  const code = bookingNumber.trim().toUpperCase();
+  return createHmac("sha256", key).update(`otp:${code}:${otpCode.trim()}`).digest("hex");
+}
+
+export function verifyPortalOtpHash(bookingNumber: string, otpCode: string, expectedHash: string | null | undefined): boolean {
+  if (!expectedHash) return false;
+  const actual = hashPortalOtp(bookingNumber, otpCode);
+  if (!actual) return false;
+  return sha256Equal(actual, expectedHash);
+}
+
+function getCookieName(base: string): string {
+  return isProductionRuntime() ? `__Host-${base}` : base;
+}
+
+export function createPortalSessionCookie(bookingNumber: string): string | null {
+  const key = deriveScopedKey("portal");
+  if (!key) return null;
+  const code = bookingNumber.trim().toUpperCase();
+  const exp = Math.floor(Date.now() / 1000) + PORTAL_SESSION_TTL_SEC;
+  const payload = `portal.${code}.${exp}`;
+  const sig = createHmac("sha256", key).update(payload).digest("hex");
+  return buildCookieHeader(getCookieName(PORTAL_COOKIE_NAME), `${payload}.${sig}`, PORTAL_SESSION_TTL_SEC, isProductionRuntime());
+}
+
+export function clearPortalSessionCookie(): string {
+  return buildCookieHeader(getCookieName(PORTAL_COOKIE_NAME), "", 0, isProductionRuntime());
+}
+
+export function verifyPortalSessionCookie(req: ApiRequest): string | null {
+  const key = deriveScopedKey("portal");
+  if (!key) return null;
+  const cookies = parseCookies(req);
+  const raw = cookies[getCookieName(PORTAL_COOKIE_NAME)] || cookies[PORTAL_COOKIE_NAME];
+  if (!raw) return null;
+  const parts = raw.split(".");
+  if (parts.length !== 4) return null;
+  const [role, code, expStr, sig] = parts;
+  if (role !== "portal" || !code || !expStr || !sig) return null;
+  const exp = Number(expStr);
+  if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return null;
+  const expectedSig = createHmac("sha256", key).update(`${role}.${code}.${expStr}`).digest("hex");
+  return sha256Equal(sig, expectedSig) ? code.toUpperCase() : null;
 }
 
 export function isTurnstileRequired(): boolean {
@@ -192,11 +297,11 @@ export function isTurnstileRequired(): boolean {
 export function verifyCoachPassword(candidate: string): { ok: true } | { ok: false; status: number; error: string } {
   const configured = process.env.COACH_ADMIN_PASSWORD?.trim();
   if (!configured) {
-    if (isProductionRuntime()) {
+    if (isProductionRuntime() || Boolean(process.env.SUPABASE_URL?.trim())) {
       return {
         ok: false,
         status: 503,
-        error: "COACH_ADMIN_PASSWORD is not set in Vercel environment variables.",
+        error: "COACH_ADMIN_PASSWORD must be configured before Coach Admin access is enabled.",
       };
     }
     if (sha256Equal(candidate, "fazone-dev-admin")) {
@@ -211,34 +316,33 @@ export function verifyCoachPassword(candidate: string): { ok: true } | { ok: fal
 }
 
 export function createAdminSessionCookie(): string | null {
-  const secret = getSigningSecret();
-  if (!secret) return null;
+  const key = deriveScopedKey("admin");
+  if (!key) return null;
   const exp = Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SEC;
-  const payload = `admin.${exp}`;
-  const sig = createHmac("sha256", secret).update(payload).digest("hex");
-  const token = `${payload}.${sig}`;
-  return buildCookieHeader(ADMIN_COOKIE_NAME, token, ADMIN_SESSION_TTL_SEC, isProductionRuntime());
+  const epoch = getPasswordEpoch();
+  const payload = `admin.${epoch}.${exp}`;
+  const sig = createHmac("sha256", key).update(payload).digest("hex");
+  return buildCookieHeader(getCookieName(ADMIN_COOKIE_NAME), `${payload}.${sig}`, ADMIN_SESSION_TTL_SEC, isProductionRuntime());
 }
 
 export function clearAdminSessionCookie(): string {
-  return buildCookieHeader(ADMIN_COOKIE_NAME, "", 0, isProductionRuntime());
+  return buildCookieHeader(getCookieName(ADMIN_COOKIE_NAME), "", 0, isProductionRuntime());
 }
 
 export function verifyAdminSession(req: ApiRequest): boolean {
-  const secret = getSigningSecret();
-  if (!secret) return false;
+  const key = deriveScopedKey("admin");
+  if (!key) return false;
   const cookies = parseCookies(req);
-  const raw = cookies[ADMIN_COOKIE_NAME];
+  const raw = cookies[getCookieName(ADMIN_COOKIE_NAME)] || cookies[ADMIN_COOKIE_NAME];
   if (!raw) return false;
   const parts = raw.split(".");
-  if (parts.length !== 3) return false;
-  const role = parts[0];
-  const expStr = parts[1];
-  const sig = parts[2];
-  if (role !== "admin" || !expStr || !sig) return false;
+  if (parts.length !== 4) return false;
+  const [role, epoch, expStr, sig] = parts;
+  if (role !== "admin" || !epoch || !expStr || !sig) return false;
+  if (!sha256Equal(epoch, getPasswordEpoch())) return false;
   const exp = Number(expStr);
   if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return false;
-  const expectedSig = createHmac("sha256", secret).update(`${role}.${expStr}`).digest("hex");
+  const expectedSig = createHmac("sha256", key).update(`${role}.${epoch}.${expStr}`).digest("hex");
   return sha256Equal(sig, expectedSig);
 }
 
@@ -246,20 +350,19 @@ export async function verifyBotGuard(
   body: Record<string, unknown>,
   req: ApiRequest
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  // 1. Honeypot trap field (bots auto-fill hidden fields)
   if (typeof body._hp === "string" && body._hp.trim().length > 0) {
     return { ok: false, error: "Automated submission rejected." };
   }
 
-  // 2. Minimum form fill duration (rejects instant automated POST bursts)
-  if (typeof body._startedAt === "number" && Number.isFinite(body._startedAt)) {
-    const elapsedMs = Date.now() - body._startedAt;
-    if (elapsedMs >= 0 && elapsedMs < 900) {
-      return { ok: false, error: "Submission happened too quickly. Retry once." };
-    }
+  if (typeof body._startedAt !== "number" || !Number.isFinite(body._startedAt)) {
+    return { ok: false, error: "Missing submission timing verification. Reload the page and retry." };
   }
 
-  // 3. Optional Cloudflare Turnstile server verification when configured in Vercel env
+  const elapsedMs = Date.now() - body._startedAt;
+  if (elapsedMs < 900) {
+    return { ok: false, error: "Submission happened too quickly. Retry once." };
+  }
+
   if (isTurnstileRequired()) {
     const token = typeof body.turnstileToken === "string" ? body.turnstileToken.trim() : "";
     if (!token) {
@@ -280,7 +383,7 @@ export async function verifyBotGuard(
         return { ok: false, error: "Bot verification failed. Reload and try again." };
       }
     } catch {
-      return { ok: false, error: "Could not verify anti-bot check. Retry shortly." };
+      return { ok: false, error: "Could not verify anti-bot check. Retry in a moment." };
     }
   }
 
@@ -297,6 +400,9 @@ export interface ValidatedBookingInput {
   fullName: string;
   age: number;
   guardianConsent: boolean;
+  guardianName: string;
+  guardianPhone: string;
+  privacyConsent: boolean;
   sport: string;
   phone: string;
   email: string;
@@ -313,7 +419,7 @@ export interface ValidatedBookingInput {
 
 export function validateBookingBody(
   body: Record<string, unknown>,
-  options?: { skipPaymentReference?: boolean }
+  options?: { skipPaymentReference?: boolean; allowCard?: boolean }
 ):
   | { ok: true; value: ValidatedBookingInput }
   | { ok: false; error: string } {
@@ -329,15 +435,29 @@ export function validateBookingBody(
     return { ok: false, error: "Select a valid payment method." };
   }
 
-  if (program.mode === "DIGITAL_PROGRAM" && method === "cash") {
-    return { ok: false, error: "Online digital programs require QR Ph, GCash, Maya, or bank transfer." };
+  if (!CASH_HOLD_ENABLED && method === "cash") {
+    return {
+      ok: false,
+      error: "Cash hold is disabled. Complete online payment via QR Ph, GCash, Maya, or InstaPay bank transfer.",
+    };
+  }
+
+  if (!options?.allowCard && method === "card") {
+    return {
+      ok: false,
+      error: "Credit or debit card checkout is inactive. Choose QR Ph, GCash, Maya, or InstaPay bank transfer.",
+    };
+  }
+
+  if (!options?.allowCard && !(ONLINE_MANUAL_PAY_METHODS as readonly string[]).includes(method)) {
+    return { ok: false, error: "Select QR Ph, GCash, Maya, or InstaPay bank transfer." };
   }
 
   const paymentReference = cleanText(body.paymentReference, 80);
-  if (!options?.skipPaymentReference && method !== "cash" && paymentReference.length < 4) {
+  if (!options?.skipPaymentReference && paymentReference.length < 6) {
     return {
       ok: false,
-      error: "Enter your GCash, Maya, or QR Ph payment reference number before confirming.",
+      error: "Enter your GCash, Maya, QR Ph, or bank transfer reference number (at least 6 characters).",
     };
   }
 
@@ -352,6 +472,9 @@ export function validateBookingBody(
     if (!isValidIsoDate(date) || isClosedDateIso(date)) {
       return { ok: false, error: "Choose an open Monday to Saturday facility date." };
     }
+    if (isBeyondMaxHorizonManila(date)) {
+      return { ok: false, error: `Bookings can be scheduled up to ${MAX_BOOKING_HORIZON_DAYS} days in advance.` };
+    }
     if (!(TIME_SLOTS as readonly string[]).includes(time)) {
       return { ok: false, error: "Select a valid facility session time slot." };
     }
@@ -362,17 +485,36 @@ export function validateBookingBody(
 
   const fullName = cleanText(body.fullName, 80);
   if (fullName.length < 2) {
-    return { ok: false, error: "Enter the athlete's full name." };
+    return { ok: false, error: "Enter the participant's full name." };
   }
 
-  const age = parseStrictInt(body.age, 5, 85);
+  const age = parseStrictInt(body.age, MIN_ATHLETE_AGE, MAX_ATHLETE_AGE);
   if (age === null) {
-    return { ok: false, error: "Enter a valid age between 5 and 85." };
+    return { ok: false, error: `Enter a valid age between ${MIN_ATHLETE_AGE} and ${MAX_ATHLETE_AGE}.` };
   }
 
-  const guardianConsent = Boolean(body.guardianConsent);
-  if (age < 18 && !guardianConsent) {
-    return { ok: false, error: "Athletes under 18 require parent or guardian consent confirmation." };
+  const guardianConsent = body.guardianConsent === true;
+  const guardianName = age < 18 ? cleanText(body.guardianName, 80) : "";
+  const guardianPhone = age < 18 ? cleanText(body.guardianPhone, 24) : "";
+
+  if (age < 18) {
+    if (!guardianConsent) {
+      return { ok: false, error: "Participants under 18 require parent or legal guardian consent." };
+    }
+    if (guardianName.length < 2) {
+      return { ok: false, error: "Enter Parent or Legal Guardian full name for athletes under 18." };
+    }
+    if (!isValidPhMobile(guardianPhone)) {
+      return { ok: false, error: "Enter a valid Philippine mobile number for Parent or Legal Guardian." };
+    }
+  }
+
+  const privacyConsent = body.privacyConsent === true;
+  if (!privacyConsent) {
+    return {
+      ok: false,
+      error: "Confirm RA 10173 privacy consent and physical waiver agreement before continuing.",
+    };
   }
 
   const isCourtRental = program.mode === "COURT_RENTAL";
@@ -385,8 +527,7 @@ export function validateBookingBody(
   }
 
   const rawPhone = cleanText(body.phone, 24);
-  const digits = rawPhone.replace(/[\s-]/g, "");
-  if (!/^(\+?63|0)?9\d{9}$/.test(digits)) {
+  if (!isValidPhMobile(rawPhone)) {
     return { ok: false, error: "Enter a valid Philippine mobile number (for example 0917 482 1190)." };
   }
 
@@ -403,19 +544,19 @@ export function validateBookingBody(
   let takeoffStyle = "Facility Reservation";
 
   if (!isCourtRental) {
-    const parsedHeight = parseStrictNumber(body.heightCm, 120, 230);
+    const parsedHeight = parseStrictNumber(body.heightCm, 100, 240);
     if (parsedHeight === null) {
-      return { ok: false, error: "Enter height in cm between 120 and 230." };
+      return { ok: false, error: "Enter height in cm between 100 and 240." };
     }
-    const parsedWeight = parseStrictNumber(body.weightKg, 35, 180);
+    const parsedWeight = parseStrictNumber(body.weightKg, 20, 180);
     if (parsedWeight === null) {
-      return { ok: false, error: "Enter weight in kg between 35 and 180." };
+      return { ok: false, error: "Enter weight in kg between 20 and 180." };
     }
     heightCm = parsedHeight;
     weightKg = parsedWeight;
-    const standingReachParsed = parseStrictNumber(body.standingReachCm, 130, 310);
+    const standingReachParsed = parseStrictNumber(body.standingReachCm, 100, 320);
     standingReachCm = standingReachParsed ?? Math.round(heightCm * 1.31);
-    currentVerticalIn = parseStrictNumber(body.currentVerticalIn, 6, 55) ?? 0;
+    currentVerticalIn = parseStrictNumber(body.currentVerticalIn, 4, 55) ?? 0;
     rimStatus = cleanText(body.rimStatus, 80) || "Below backboard / net";
     takeoffStyle = cleanText(body.takeoffStyle, 50) || "Two-Foot Jumper";
   }
@@ -432,10 +573,13 @@ export function validateBookingBody(
       time,
       coachId,
       method,
-      paymentReference: method === "cash" ? "CASH_HOLD_FRONT_DESK" : paymentReference,
+      paymentReference,
       fullName,
       age,
       guardianConsent,
+      guardianName,
+      guardianPhone,
+      privacyConsent,
       sport,
       phone: rawPhone,
       email,
@@ -455,6 +599,10 @@ export function validateBookingBody(
 export interface ValidatedInquiryInput {
   name: string;
   age: string;
+  guardianConsent: boolean;
+  guardianName: string;
+  guardianPhone: string;
+  privacyConsent: boolean;
   phone: string;
   email: string;
   sourceChannel: SourceChannelId;
@@ -469,15 +617,32 @@ export function validateInquiryBody(body: Record<string, unknown>):
   const name = cleanText(body.name, 80);
   if (name.length < 2) return { ok: false, error: "Enter your full name." };
 
-  const age = parseStrictInt(body.age, 5, 85);
-  if (age === null) return { ok: false, error: "Enter a valid age between 5 and 85." };
+  const age = parseStrictInt(body.age, MIN_ATHLETE_AGE, MAX_ATHLETE_AGE);
+  if (age === null) return { ok: false, error: `Enter a valid age between ${MIN_ATHLETE_AGE} and ${MAX_ATHLETE_AGE}.` };
+
+  const guardianConsent = body.guardianConsent === true;
+  const guardianName = age < 18 ? cleanText(body.guardianName, 80) : "";
+  const guardianPhone = age < 18 ? cleanText(body.guardianPhone, 24) : "";
+
+  if (age < 18) {
+    if (!guardianConsent) {
+      return { ok: false, error: "Inquiries for athletes under 18 require parent or legal guardian consent." };
+    }
+    if (guardianName.length < 2) {
+      return { ok: false, error: "Enter Parent or Legal Guardian full name for inquiries under 18." };
+    }
+    if (!isValidPhMobile(guardianPhone)) {
+      return { ok: false, error: "Enter a valid Philippine mobile number for Parent or Legal Guardian." };
+    }
+  }
+
+  if (body.privacyConsent !== true) {
+    return { ok: false, error: "Confirm Philippine Data Privacy Act (RA 10173) consent before sending." };
+  }
 
   const phone = cleanText(body.phone, 24);
-  if (phone) {
-    const digits = phone.replace(/[\s-]/g, "");
-    if (!/^(\+?63|0)?9\d{9}$/.test(digits)) {
-      return { ok: false, error: "Enter a valid Philippine mobile number or leave it blank." };
-    }
+  if (phone && !isValidPhMobile(phone)) {
+    return { ok: false, error: "Enter a valid Philippine mobile number or leave it blank." };
   }
 
   const email = cleanText(body.email, 120).toLowerCase();
@@ -498,6 +663,10 @@ export function validateInquiryBody(body: Record<string, unknown>):
     value: {
       name,
       age: String(age),
+      guardianConsent,
+      guardianName,
+      guardianPhone,
+      privacyConsent: true,
       phone,
       email,
       sourceChannel,
@@ -506,11 +675,6 @@ export function validateInquiryBody(body: Record<string, unknown>):
       message,
     },
   };
-}
-
-export function normalizePhoneLast4(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-  return digits.slice(-4);
 }
 
 export function pickCoachId(val: unknown): CoachId | null {

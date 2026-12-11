@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MAX_ATHLETE_AGE, MIN_ATHLETE_AGE } from "../../shared/catalog";
 import { MESSENGER_URL, type CoachId, getCoachById } from "../config";
 import {
   analyzeJumpDeficit,
@@ -204,8 +205,8 @@ export default function DeficitTest({
       setStep3Error("Enter jump training years (0 or higher).");
       return;
     }
-    if (!ageInput.trim() || !Number.isInteger(ageRaw) || ageRaw < 5 || ageRaw > 85) {
-      setStep3Error("Enter an age between 5 and 85.");
+    if (!ageInput.trim() || !Number.isInteger(ageRaw) || ageRaw < MIN_ATHLETE_AGE || ageRaw > MAX_ATHLETE_AGE) {
+      setStep3Error(`Enter an age between ${MIN_ATHLETE_AGE} and ${MAX_ATHLETE_AGE}.`);
       return;
     }
 
@@ -764,12 +765,12 @@ export default function DeficitTest({
                   <label htmlFor="diag-age">Age</label>
                   <span>years</span>
                 </div>
-                <input
+                  <input
                   id="diag-age"
                   type="number"
                   inputMode="numeric"
-                  min={5}
-                  max={85}
+                  min={MIN_ATHLETE_AGE}
+                  max={MAX_ATHLETE_AGE}
                   value={ageInput}
                   onChange={(e) => {
                     setStep3Error(null);
@@ -930,6 +931,19 @@ export default function DeficitTest({
                 <strong>Next 4 Weeks Action Plan</strong>
                 <p>{baseAnalysis.prescription}</p>
               </div>
+
+              <p
+                className="muted"
+                style={{
+                  margin: "0.95rem 0 0",
+                  fontSize: "0.78rem",
+                  lineHeight: 1.5,
+                  borderTop: "1px solid var(--fa-border)",
+                  paddingTop: "0.75rem",
+                }}
+              >
+                Coaching guidance notice: Soreness scores and tendon tracks support athletic load management and do not substitute for licensed medical diagnosis or physical therapy. Seek physician evaluation if you have acute injury or worsening pain.
+              </p>
             </div>
 
             <div className="diag-card diag-card--stack">

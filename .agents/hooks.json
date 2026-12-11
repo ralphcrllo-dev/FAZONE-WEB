@@ -3,7 +3,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\db-sync-stop-hook.ps1",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\.agents\\scripts\\db-sync-stop-hook.ps1",
         "timeout": 15
       }
     ]

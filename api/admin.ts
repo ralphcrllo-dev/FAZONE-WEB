@@ -1,4 +1,5 @@
-import { getClientIp, readJsonBody, sendJson, type ApiRequest, type ApiResponse } from "./_lib/http.js";
+import { sendBookingPaidEmail } from "./_lib/email.js";
+import { getClientIp, getQueryMap, readJsonBody, sendJson, verifySameOriginRequest, type ApiRequest, type ApiResponse } from "./_lib/http.js";
 import {
   checkRateLimit,
   cleanText,
@@ -36,7 +37,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return sendJson(res, 401, { authenticated: false, error: "Coach sign-in required." });
     }
     try {
-      const snap = await getAdminSnapshot();
+      const q = getQueryMap(req);
+      const limit = Math.max(1, Math.min(250, Number(q.get("limit")) || 250));
+      const offset = Math.max(0, Number(q.get("offset")) || 0);
+      const snap = await getAdminSnapshot({ limit, offset });
       return sendJson(res, 200, { authenticated: true, ...snap });
     } catch {
       return sendJson(res, 500, { error: "Failed to load admin snapshot." });
@@ -45,6 +49,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   if (req.method !== "POST") {
     return sendJson(res, 405, { error: "Method not allowed." });
+  }
+
+  const originCheck = verifySameOriginRequest(req);
+  if (!originCheck.ok) {
+    return sendJson(res, 403, { error: originCheck.error });
   }
 
   const parsed = await readJsonBody(req);
@@ -93,15 +102,25 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       const id = cleanText(body.id, 64);
       const status = pickEnum(body.status, VALID_STATUSES);
       if (!id || !status) return sendJson(res, 400, { error: "Invalid booking status payload." });
-      await adminUpdateBookingStatus(id, status);
+      const result = await adminUpdateBookingStatus(id, status);
+      if (!result.updated) {
+        return sendJson(res, 404, { error: "Booking record not found." });
+      }
+      if (result.transitionedToPaid && result.booking) {
+        await sendBookingPaidEmail(result.booking).catch(() => {});
+      }
       return sendJson(res, 200, { authenticated: true, ...(await getAdminSnapshot()) });
     }
 
     if (action === "resolve_inquiry") {
       const id = cleanText(body.id, 64);
-      const resolved = Boolean(body.resolved);
-      if (!id) return sendJson(res, 400, { error: "Missing inquiry ID." });
-      await adminToggleInquiryResolved(id, resolved);
+      if (!id || typeof body.resolved !== "boolean") {
+        return sendJson(res, 400, { error: "Missing inquiry ID or valid resolved boolean." });
+      }
+      const ok = await adminToggleInquiryResolved(id, body.resolved);
+      if (!ok) {
+        return sendJson(res, 404, { error: "Inquiry record not found." });
+      }
       return sendJson(res, 200, { authenticated: true, ...(await getAdminSnapshot()) });
     }
 
@@ -114,13 +133,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!bookingNumber || verticalInches === null) {
         return sendJson(res, 400, { error: "Select an athlete booking and enter vertical inches (12-55)." });
       }
-      await addJumpLogForBooking({
+      const jumpRes = await addJumpLogForBooking({
         bookingNumber,
         verticalInches,
         ...(standingReachCm !== null ? { standingReachCm } : {}),
         coachId,
         coachNote: coachNote || "Verified Vertec facility re-test logged by coaching staff.",
       });
+      if (!jumpRes.ok) {
+        return sendJson(res, jumpRes.status, { error: jumpRes.error });
+      }
       return sendJson(res, 200, { authenticated: true, ...(await getAdminSnapshot()) });
     }
 
@@ -130,7 +152,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!id || feedback.length < 3) {
         return sendJson(res, 400, { error: "Enter coach feedback before saving review." });
       }
-      await adminReviewVideo(id, feedback);
+      const ok = await adminReviewVideo(id, feedback);
+      if (!ok) {
+        return sendJson(res, 404, { error: "Video submission not found." });
+      }
       return sendJson(res, 200, { authenticated: true, ...(await getAdminSnapshot()) });
     }
 

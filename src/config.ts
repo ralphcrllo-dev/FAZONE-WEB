@@ -107,7 +107,7 @@ export const BUSINESS = {
 };
 
 export const QR_CONFIG = {
-  imagePath: "/assets/fa-zone-qrph.png",
+  imagePath: import.meta.env.VITE_QR_IMAGE_PATH?.trim() || "",
   accountName: import.meta.env.VITE_QR_ACCOUNT_NAME?.trim() || "FA Zone Official Merchant",
   accountNumber: import.meta.env.VITE_QR_ACCOUNT_NUMBER?.trim() || "",
   gcashName: import.meta.env.VITE_GCASH_NAME?.trim() || "",

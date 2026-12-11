@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MAX_ATHLETE_AGE, MIN_ATHLETE_AGE } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
 import TurnstileWidget from "../components/TurnstileWidget";
 import { BUSINESS, FACEBOOK_URL, MESSENGER_URL } from "../config";
@@ -7,6 +8,13 @@ import { createInquiryOnServer } from "../lib/api";
 import type { Route } from "../router";
 
 const DEFAULT_INTEREST = BOOKING_PROGRAMS[0]?.name ?? "Vertical Jump & Reach Assessment";
+
+function normalizePhDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("63") && digits.length === 12) return `0${digits.slice(2)}`;
+  if (digits.startsWith("9") && digits.length === 10) return `0${digits}`;
+  return digits;
+}
 
 export default function Contact({
   go,
@@ -28,6 +36,10 @@ export default function Contact({
   const [form, setForm] = useState<{
     name: string;
     age: string;
+    guardianConsent: boolean;
+    guardianName: string;
+    guardianPhone: string;
+    privacyConsent: boolean;
     phone: string;
     email: string;
     sourceChannel: SourceChannelId;
@@ -37,6 +49,10 @@ export default function Contact({
   }>({
     name: "",
     age: "20",
+    guardianConsent: false,
+    guardianName: "",
+    guardianPhone: "",
+    privacyConsent: false,
     phone: "",
     email: "",
     sourceChannel: "messenger",
@@ -45,8 +61,11 @@ export default function Contact({
     message: "",
   });
 
+  const numericAge = Number(form.age);
+  const needsGuardian = Number.isFinite(numericAge) && numericAge > 0 && numericAge < 18;
+
   const set =
-    (k: keyof typeof form) =>
+    (k: "name" | "age" | "guardianName" | "guardianPhone" | "phone" | "email" | "sourceChannel" | "socialHandle" | "interest" | "message") =>
     (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
       setSubmitError(null);
       setForm((prev) => ({ ...prev, [k]: e.target.value }));
@@ -60,14 +79,26 @@ export default function Contact({
       setSubmitError("Enter your full name.");
       return;
     }
-    const numericAge = Number(form.age);
-    if (!Number.isInteger(numericAge) || numericAge < 5 || numericAge > 85) {
-      setSubmitError("Enter a valid age between 5 and 85.");
+    if (!Number.isInteger(numericAge) || numericAge < MIN_ATHLETE_AGE || numericAge > MAX_ATHLETE_AGE) {
+      setSubmitError(`Enter a valid age between ${MIN_ATHLETE_AGE} and ${MAX_ATHLETE_AGE}.`);
       return;
     }
+    if (needsGuardian) {
+      if (form.guardianName.trim().length < 2) {
+        setSubmitError("Enter Parent or Legal Guardian full name for inquiries under 18.");
+        return;
+      }
+      if (!/^09\d{9}$/.test(normalizePhDigits(form.guardianPhone))) {
+        setSubmitError("Enter a valid 11-digit Philippine guardian mobile number (e.g. 0917 482 1190).");
+        return;
+      }
+      if (!form.guardianConsent) {
+        setSubmitError("Inquiries for athletes under 18 require parent or legal guardian consent.");
+        return;
+      }
+    }
     if (form.phone.trim()) {
-      const digits = form.phone.replace(/[\s-]/g, "");
-      if (!/^(\+?63|0)?9\d{9}$/.test(digits)) {
+      if (!/^09\d{9}$/.test(normalizePhDigits(form.phone))) {
         setSubmitError("Enter a Philippine mobile number such as 0917 482 1190, or leave it blank.");
         return;
       }
@@ -80,12 +111,20 @@ export default function Contact({
       setSubmitError("Write your question or preferred training schedule before sending.");
       return;
     }
+    if (!form.privacyConsent) {
+      setSubmitError("Confirm the Data Privacy Act (RA 10173) consent box before sending.");
+      return;
+    }
 
     setSubmitting(true);
     try {
       const res = await createInquiryOnServer({
         ...form,
         age: numericAge,
+        guardianName: needsGuardian ? form.guardianName.trim() : "",
+        guardianPhone: needsGuardian ? form.guardianPhone.trim() : "",
+        guardianConsent: needsGuardian ? form.guardianConsent : true,
+        privacyConsent: form.privacyConsent,
         _hp: honeypot,
         _startedAt: formStartedAt,
         turnstileToken,
@@ -94,15 +133,19 @@ export default function Contact({
       setForm({
         name: "",
         age: "20",
+        guardianConsent: false,
+        guardianName: "",
+        guardianPhone: "",
+        privacyConsent: false,
         phone: "",
         email: "",
-        sourceChannel: "messenger",
+        sourceChannel: form.sourceChannel,
         socialHandle: "",
         interest: DEFAULT_INTEREST,
         message: "",
       });
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Could not send your inquiry right now.");
+      setSubmitError(err instanceof Error ? err.message : "Could not send inquiry right now.");
     } finally {
       setSubmitting(false);
     }
@@ -111,63 +154,97 @@ export default function Contact({
   return (
     <div className="page contact-page">
       <header className="page-head">
-        <p className="eyebrow">Contact FA Zone · Thunderbird, North Caloocan</p>
-        <h1 className="page-title">Message our coaching team</h1>
+        <p className="eyebrow">FA Zone North Caloocan · Athlete Inquiry</p>
+        <h1 className="page-title" style={{ textTransform: "none", fontSize: "clamp(1.85rem, 3.8vw, 2.75rem)" }}>
+          Ask our jump coaching team
+        </h1>
         <p className="page-copy">
-          Send a question to Coach Flight Albiso, Coach Ralph Carillo, and Coach Chen Mendoza, or reserve a court evaluation slot online.
+          Message Coach Flight Albiso, Coach Ralph Carillo, and Coach Chen Mendoza for vertical assessments, tendon readiness, 1-on-1 training, or group clinic questions. All ages welcome.
         </p>
       </header>
 
-      <div className="contact-grid">
-        <form className="contact-form" noValidate onSubmit={submit}>
-          <div>
-            <h2 className="dcard-title" style={{ margin: 0 }}>
-              Send a training inquiry
-            </h2>
-            <p className="muted" style={{ margin: "0.25rem 0 0", fontSize: "0.88rem" }}>
-              Share your sport, current vertical or standing reach in cm, and preferred schedule.
-            </p>
-          </div>
-
-          {/* Honeypot field invisible to human athletes */}
+      <div className="contact-layout">
+        <form className="dcard contact-form" onSubmit={submit} style={{ border: "1px solid var(--fa-border)" }}>
           <div style={{ position: "absolute", left: "-9999px", width: "1px", height: "1px", overflow: "hidden" }} aria-hidden="true">
-            <label htmlFor="inq-website">Leave empty</label>
-            <input
-              id="inq-website"
-              type="text"
-              tabIndex={-1}
-              autoComplete="off"
-              value={honeypot}
-              onChange={(e) => setHoneypot(e.target.value)}
-            />
+            <label htmlFor="c-website">Leave empty</label>
+            <input id="c-website" type="text" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
           </div>
 
           <div className="field-row">
             <div className="field">
-              <label htmlFor="c-name">Full name</label>
+              <label htmlFor="c-name">Athlete full name</label>
               <input
                 id="c-name"
                 type="text"
-                autoComplete="name"
-                placeholder="Juan Dela Cruz"
+                placeholder="Marco Santos"
                 value={form.name}
                 onChange={set("name")}
               />
             </div>
             <div className="field">
-              <label htmlFor="c-age">Age</label>
+              <label htmlFor="c-age">Age (all ages {MIN_ATHLETE_AGE}-{MAX_ATHLETE_AGE})</label>
               <input
                 id="c-age"
                 type="number"
                 inputMode="numeric"
-                min={5}
-                max={85}
+                min={MIN_ATHLETE_AGE}
+                max={MAX_ATHLETE_AGE}
                 placeholder="20"
                 value={form.age}
                 onChange={set("age")}
               />
             </div>
           </div>
+
+          {needsGuardian && (
+            <div
+              style={{
+                padding: "0.95rem 1rem",
+                borderRadius: "var(--corner-md)",
+                border: "1px solid var(--fa-green)",
+                background: "#1d2a1b",
+                display: "grid",
+                gap: "0.75rem",
+              }}
+            >
+              <div className="field-row">
+                <div className="field">
+                  <label htmlFor="c-guardian-name">Parent / legal guardian full name</label>
+                  <input
+                    id="c-guardian-name"
+                    type="text"
+                    placeholder="Elena Santos"
+                    value={form.guardianName}
+                    onChange={set("guardianName")}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="c-guardian-phone">Guardian mobile number</label>
+                  <input
+                    id="c-guardian-phone"
+                    type="tel"
+                    inputMode="tel"
+                    placeholder="0917 482 1190"
+                    value={form.guardianPhone}
+                    onChange={set("guardianPhone")}
+                  />
+                </div>
+              </div>
+              <label style={{ display: "flex", gap: "0.65rem", alignItems: "flex-start", fontSize: "0.86rem", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={form.guardianConsent}
+                  onChange={(e) => {
+                    setSubmitError(null);
+                    setForm((prev) => ({ ...prev, guardianConsent: e.target.checked }));
+                  }}
+                />
+                <span>
+                  I confirm I am the parent or legal guardian approving this coaching inquiry for the athlete under 18.
+                </span>
+              </label>
+            </div>
+          )}
 
           <div className="field-row">
             <div className="field">
@@ -240,6 +317,20 @@ export default function Contact({
             />
           </div>
 
+          <label style={{ display: "flex", gap: "0.65rem", alignItems: "flex-start", fontSize: "0.84rem", cursor: "pointer", lineHeight: 1.45 }}>
+            <input
+              type="checkbox"
+              checked={form.privacyConsent}
+              onChange={(e) => {
+                setSubmitError(null);
+                setForm((prev) => ({ ...prev, privacyConsent: e.target.checked }));
+              }}
+            />
+            <span>
+              I consent under the Philippine Data Privacy Act (RA 10173) for FA Zone coaches to process this inquiry and optional health or training goals to respond to my message.
+            </span>
+          </label>
+
           <TurnstileWidget onToken={setTurnstileToken} />
 
           {submitError && (
@@ -247,10 +338,6 @@ export default function Contact({
               {submitError}
             </p>
           )}
-
-          <p className="muted" style={{ fontSize: "0.78rem", lineHeight: 1.45 }}>
-            By submitting, you consent under the Philippine Data Privacy Act (RA 10173) for FA Zone coaches to use these details to answer your training inquiry.
-          </p>
 
           <button type="submit" className="fa-btn fa-btn--primary" disabled={submitting}>
             {submitting ? "Sending inquiry..." : "Send to Coach Inbox"}
@@ -319,39 +406,20 @@ export default function Contact({
           <a className="contact-tile" href={FACEBOOK_URL} target="_blank" rel="noopener noreferrer">
             <Icon name="facebook" />{" "}
             <span>
-              <b>Facebook page</b>
-              Session updates and training clips
+              <b>Facebook Page</b>
+              {BUSINESS.name} Official
             </span>
           </a>
-          {BUSINESS.instagram && (
-            <a className="contact-tile" href={BUSINESS.instagram} target="_blank" rel="noopener noreferrer">
-              <Icon name="instagram" />{" "}
-              <span>
-                <b>Instagram</b>
-                Rim attack and approach clips
-              </span>
-            </a>
-          )}
-          {BUSINESS.tiktok && (
-            <a className="contact-tile" href={BUSINESS.tiktok} target="_blank" rel="noopener noreferrer">
-              <Icon name="tiktok" />{" "}
-              <span>
-                <b>TikTok</b>
-                Jump training clips
-              </span>
-            </a>
-          )}
-          <button
-            type="button"
-            className="contact-tile contact-tile--btn"
-            onClick={() => go("directory")}
-          >
-            <Icon name="pin" />{" "}
-            <span>
-              <b>North Caloocan facility location</b>
-              Thunderbird, North Caloocan directions &amp; parking
-            </span>
-          </button>
+
+          <div className="dcard" style={{ padding: "1.1rem", border: "1px solid var(--fa-border)" }}>
+            <strong style={{ display: "block", marginBottom: "0.4rem" }}>North Caloocan Court Hours</strong>
+            {BUSINESS.hours.map((h) => (
+              <div key={h.days} className="hours-line">
+                <span>{h.days}</span>
+                <span style={{ color: "var(--fa-text-secondary)" }}>{h.time}</span>
+              </div>
+            ))}
+          </div>
         </aside>
       </div>
     </div>

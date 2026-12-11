@@ -29,6 +29,9 @@ export interface BookingRecord {
   athleteName: string;
   age: number;
   guardianConsent: boolean;
+  guardianName?: string;
+  guardianPhone?: string;
+  consentAcceptedAt?: string;
   sport: string;
   phone: string;
   email: string;
@@ -64,6 +67,7 @@ export interface JumpLogRecord {
   verticalInches: number;
   coachId: CoachId;
   coachNote: string;
+  coachVerified?: boolean;
 }
 
 export interface VideoSubmissionRecord {
@@ -82,6 +86,9 @@ export interface InquiryRecord {
   id: string;
   name: string;
   age: string;
+  guardianName?: string;
+  guardianPhone?: string;
+  consentAcceptedAt?: string;
   phone: string;
   email: string;
   sourceChannel: SourceChannelId;
@@ -104,18 +111,21 @@ export interface PortalDataResponse {
   videoSubmissions: VideoSubmissionRecord[];
   portalEntitled?: boolean;
   portalNotice?: string;
+  authMode?: "otp" | "credentials";
+}
+
+export interface PortalOtpRequestResponse {
+  ok: boolean;
+  authMode: "otp" | "credentials";
+  message: string;
 }
 
 export interface HealthResponse {
   ok: boolean;
-  storageMode: "supabase" | "local_memory";
   turnstileEnabled: boolean;
-  catalogProgramsCount: number;
   paymentMode: "manual" | "paymongo";
-  paymongoRequested?: boolean;
-  paymongoConfigured?: boolean;
-  paymongoTestMode?: boolean;
-  paymongoWebhookConfigured?: boolean;
+  emailConfigured: boolean;
+  portalAuthMode: "otp" | "credentials";
 }
 
 export interface BookingPassSummary {
@@ -152,6 +162,7 @@ export interface AdminSnapshotResponse {
   storageMode: "supabase" | "local_memory";
   catalogSync?: CatalogSyncSummary;
   bookings: BookingRecord[];
+  hasMoreBookings?: boolean;
   jumpLogs: JumpLogRecord[];
   videoSubmissions: VideoSubmissionRecord[];
   inquiries: InquiryRecord[];
@@ -184,15 +195,15 @@ export async function fetchHealthStatus(): Promise<HealthResponse> {
 
 export async function createBookingOnServer(
   payload: Record<string, unknown>
-): Promise<{ booking: BookingRecord; ticketToken?: string | null }> {
-  return apiJson<{ booking: BookingRecord; ticketToken?: string | null }>("/api/bookings", {
+): Promise<{ booking: BookingPassSummary; ticketToken?: string | null }> {
+  return apiJson<{ booking: BookingPassSummary; ticketToken?: string | null }>("/api/bookings", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
 export async function createPaymongoCheckoutOnServer(payload: Record<string, unknown>): Promise<{
-  booking: BookingRecord;
+  booking: BookingPassSummary;
   ticketToken?: string | null;
   checkoutSessionId: string;
   checkoutUrl: string;
@@ -207,9 +218,12 @@ export async function fetchTicketStatus(
   bookingNumber: string,
   token: string
 ): Promise<{ pass: BookingPassSummary }> {
-  const qs = new URLSearchParams({ bookingNumber, token });
+  const qs = new URLSearchParams({ bookingNumber });
   return apiJson<{ pass: BookingPassSummary }>(`/api/bookings?${qs.toString()}`, {
     method: "GET",
+    headers: {
+      "X-Ticket-Token": token,
+    },
   });
 }
 
@@ -228,15 +242,16 @@ export async function createInquiryOnServer(payload: Record<string, unknown>): P
   });
 }
 
-export async function portalApiCall(payload: Record<string, unknown>): Promise<PortalDataResponse> {
-  return apiJson<PortalDataResponse>("/api/portal", {
+export async function portalApiCall<T = PortalDataResponse>(payload: Record<string, unknown>): Promise<T> {
+  return apiJson<T>("/api/portal", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
-export async function adminCheckSession(): Promise<AdminSnapshotResponse> {
-  return apiJson<AdminSnapshotResponse>("/api/admin", { method: "GET" });
+export async function adminCheckSession(limit = 250, offset = 0): Promise<AdminSnapshotResponse> {
+  const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  return apiJson<AdminSnapshotResponse>(`/api/admin?${qs.toString()}`, { method: "GET" });
 }
 
 export async function adminPostAction(payload: Record<string, unknown>): Promise<AdminSnapshotResponse> {

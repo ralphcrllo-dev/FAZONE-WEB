@@ -32,7 +32,7 @@ react(),
       },
     },
     server: {
-      host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
+      host: process.env.FIGMA_DEV_SERVER_HOST || '127.0.0.1',
       port: parseInt(process.env.PORT || '8443'),
       strictPort: true,
       watch: {
@@ -42,7 +42,7 @@ react(),
       },
     },
     preview: {
-      host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
+      host: process.env.FIGMA_DEV_SERVER_HOST || '127.0.0.1',
       port: parseInt(process.env.PORT || '8443'),
     },
   }
@@ -418,12 +418,36 @@ function faZoneLocalApiPlugin(): Plugin {
         try {
           const mod = await server.ssrLoadModule(modulePath)
           const handler = mod?.default as ((r: unknown, s: unknown) => Promise<void>) | undefined
-          if (typeof handler !== 'function') {
-            res.statusCode = 500
-            res.end(JSON.stringify({ error: 'Invalid API handler.' }))
+          if (typeof handler === 'function') {
+            await handler(req, res)
             return
           }
-          await handler(req, res)
+          const postHandler = mod?.POST as ((request: Request) => Promise<Response>) | undefined
+          if (req.method === 'POST' && typeof postHandler === 'function') {
+            const chunks: Buffer[] = []
+            for await (const chunk of req) {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+            }
+            const rawBody = Buffer.concat(chunks)
+            const headers = new Headers()
+            for (const [k, v] of Object.entries(req.headers)) {
+              if (typeof v === 'string') headers.set(k, v)
+              else if (Array.isArray(v)) headers.set(k, v.join(', '))
+            }
+            const webReq = new Request(`http://127.0.0.1${rawUrl || '/'}`, {
+              method: 'POST',
+              headers,
+              body: rawBody,
+            })
+            const webRes = await postHandler(webReq)
+            res.statusCode = webRes.status
+            webRes.headers.forEach((v, k) => res.setHeader(k, v))
+            res.end(await webRes.text())
+            return
+          }
+          res.statusCode = 500
+          res.end(JSON.stringify({ error: 'Invalid API handler.' }))
+          return
         } catch (err) {
           console.error('[fa-zone-local-api]', err)
           if (!res.headersSent) {

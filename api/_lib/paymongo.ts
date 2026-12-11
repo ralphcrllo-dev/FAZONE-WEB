@@ -134,6 +134,14 @@ export async function createPaymongoV2CheckoutSession(
   if (!checkoutSessionId || !checkoutUrl) {
     throw new Error("PayMongo Checkout response was missing checkout_url.");
   }
+  try {
+    const parsedUrl = new URL(checkoutUrl);
+    if (parsedUrl.protocol !== "https:" || (!parsedUrl.hostname.endsWith(".paymongo.com") && parsedUrl.hostname !== "paymongo.com")) {
+      throw new Error("Unexpected PayMongo checkout domain.");
+    }
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : "Invalid PayMongo checkout_url.");
+  }
 
   return { checkoutSessionId, checkoutUrl };
 }
@@ -191,13 +199,13 @@ export async function fetchPaymongoCheckoutSession(
   const payments = Array.isArray(attrs.payments) ? attrs.payments : [];
   const paidPayment = payments.find((p) => p.attributes?.status === "paid");
   const intentSucceeded = attrs.payment_intent?.attributes?.status === "succeeded";
-  const paid = Boolean(paidPayment || intentSucceeded || attrs.status === "paid");
+  const paid = Boolean(paidPayment || (intentSucceeded && attrs.status === "paid"));
 
   return {
     id: json.data?.id || checkoutSessionId,
     paid,
     expired: attrs.status === "expired",
-    paymentId: paidPayment?.id ?? payments[0]?.id ?? null,
+    paymentId: paidPayment?.id ?? null,
     paidAmountCentavos:
       typeof paidPayment?.attributes?.amount === "number" ? paidPayment.attributes.amount : null,
   };
@@ -245,6 +253,9 @@ export function verifyPaymongoWebhookSignature(
 
   const isLiveKey = secretKey.startsWith("sk_live_");
   const isTestKey = secretKey.startsWith("sk_test_");
+  if (!isLiveKey && !isTestKey) {
+    return { valid: false, reason: "PayMongo secret key mode is not configured." };
+  }
 
   const expectedHex = createHmac("sha256", webhookSecret)
     .update(`${timestampStr}.${rawBody}`, "utf8")
@@ -325,7 +336,7 @@ export function parsePaymongoWebhookEvent(rawBody: string): ParsedPaymongoWebhoo
   const eventType = root.data?.attributes?.type || "";
   const inner = root.data?.attributes?.data;
   const attrs = inner?.attributes;
-  if (!eventType || !inner || !attrs) return null;
+  if (!eventId || !eventType || !inner || !attrs) return null;
 
   const metaBooking =
     typeof attrs.metadata?.booking_number === "string" ? attrs.metadata.booking_number : null;
@@ -333,7 +344,7 @@ export function parsePaymongoWebhookEvent(rawBody: string): ParsedPaymongoWebhoo
 
   const isCheckoutResource = inner.type === "checkout_session" || (inner.id || "").startsWith("cs_");
   const payments = Array.isArray(attrs.payments) ? attrs.payments : [];
-  const firstPaid = payments.find((p) => p.attributes?.status === "paid") ?? payments[0];
+  const firstPaid = payments.find((p) => p.attributes?.status === "paid");
 
   const checkoutSessionId = isCheckoutResource ? inner.id ?? null : null;
   const paymentId = isCheckoutResource ? firstPaid?.id ?? null : inner.id ?? null;
@@ -341,13 +352,8 @@ export function parsePaymongoWebhookEvent(rawBody: string): ParsedPaymongoWebhoo
   let paidAmountCentavos: number | null = null;
   if (typeof firstPaid?.attributes?.amount === "number") {
     paidAmountCentavos = firstPaid.attributes.amount;
-  } else if (typeof attrs.amount === "number") {
+  } else if (!isCheckoutResource && typeof attrs.amount === "number") {
     paidAmountCentavos = attrs.amount;
-  } else if (Array.isArray(attrs.line_items) && attrs.line_items.length > 0) {
-    paidAmountCentavos = attrs.line_items.reduce(
-      (sum, item) => sum + Number(item.amount || 0) * Number(item.quantity || 1),
-      0
-    );
   }
 
   const outcome =
@@ -358,7 +364,7 @@ export function parsePaymongoWebhookEvent(rawBody: string): ParsedPaymongoWebhoo
         : "ignored";
 
   return {
-    eventId: eventId || `evt-${Date.now()}`,
+    eventId,
     eventType,
     bookingNumber,
     checkoutSessionId,

@@ -1,26 +1,19 @@
 import { useEffect, useState } from "react";
-import type { BookingRecord } from "./lib/api";
+import type { BookingPassSummary } from "./lib/api";
 
 // Privacy-safe client session store:
-// Holds ONLY the active visitor's own ticket pass (in sessionStorage so page refresh keeps
-// `#/success`), local UI preview checklists, and active Portal login credentials (in sessionStorage).
-// ZERO sample client names, phone numbers, emails, or admin data live in client storage.
+// Holds ONLY a scrubbed pass summary for `#/success` refresh continuity plus local preview toggles.
+// Portal login sessions stay inside an HttpOnly signed cookie; zero phone/email/injury PII or credentials live in sessionStorage.
 
 const LAST_TICKET_KEY = "fa_zone_last_ticket_v1";
-const PORTAL_AUTH_KEY = "fa_zone_portal_auth_v1";
+const LEGACY_PORTAL_AUTH_KEY = "fa_zone_portal_auth_v1";
 const PREVIEW_STATE_KEY = "fa_zone_preview_v1";
-
-export interface PortalAuthCredentials {
-  bookingNumber: string;
-  contactVerify: string;
-}
 
 export interface PreviewState {
   completedDrills: string[];
   morningPainScore: number;
   activePainTrackId: "healthy" | "patellar" | "achilles";
-  lastTicket: BookingRecord | null;
-  portalAuth: PortalAuthCredentials | null;
+  lastTicket: BookingPassSummary | null;
 }
 
 const DEFAULT_PREVIEW: PreviewState = {
@@ -28,8 +21,30 @@ const DEFAULT_PREVIEW: PreviewState = {
   morningPainScore: 0,
   activePainTrackId: "healthy",
   lastTicket: null,
-  portalAuth: null,
 };
+
+function sanitizePassForStorage(ticket: BookingPassSummary | null | undefined): BookingPassSummary | null {
+  if (!ticket || !ticket.bookingNumber) return null;
+  return {
+    bookingNumber: ticket.bookingNumber,
+    programId: ticket.programId,
+    programName: ticket.programName,
+    date: ticket.date,
+    time: ticket.time,
+    coachId: ticket.coachId,
+    paymentMethod: ticket.paymentMethod,
+    paymentReference: ticket.paymentReference,
+    totalAmountPhp: ticket.totalAmountPhp,
+    status: ticket.status,
+    athleteName: ticket.athleteName,
+    age: ticket.age,
+    sport: ticket.sport,
+    takeoffStyle: ticket.takeoffStyle,
+    sourceChannel: ticket.sourceChannel,
+    socialHandle: ticket.socialHandle,
+    portalEntitled: Boolean(ticket.portalEntitled),
+  };
+}
 
 function readSessionJson<T>(key: string): T | null {
   try {
@@ -51,9 +66,17 @@ function writeSessionJson(key: string, value: unknown) {
 
 function loadInitialPreview(): PreviewState {
   if (typeof window === "undefined") return DEFAULT_PREVIEW;
+  try {
+    window.sessionStorage.removeItem(LEGACY_PORTAL_AUTH_KEY);
+  } catch {
+    // Ignore storage cleanup errors
+  }
   const savedPreview = readSessionJson<Partial<PreviewState>>(PREVIEW_STATE_KEY);
-  const lastTicket = readSessionJson<BookingRecord>(LAST_TICKET_KEY);
-  const portalAuth = readSessionJson<PortalAuthCredentials>(PORTAL_AUTH_KEY);
+  const rawTicket = readSessionJson<BookingPassSummary>(LAST_TICKET_KEY);
+  const lastTicket = sanitizePassForStorage(rawTicket);
+  if (rawTicket && lastTicket) {
+    writeSessionJson(LAST_TICKET_KEY, lastTicket);
+  }
   return {
     completedDrills: Array.isArray(savedPreview?.completedDrills) ? savedPreview.completedDrills : [],
     morningPainScore: typeof savedPreview?.morningPainScore === "number" ? savedPreview.morningPainScore : 0,
@@ -62,7 +85,6 @@ function loadInitialPreview(): PreviewState {
         ? savedPreview.activePainTrackId
         : "healthy",
     lastTicket,
-    portalAuth,
   };
 }
 
@@ -76,64 +98,50 @@ function emit(next: PreviewState) {
     morningPainScore: next.morningPainScore,
     activePainTrackId: next.activePainTrackId,
   });
-  writeSessionJson(LAST_TICKET_KEY, next.lastTicket);
-  writeSessionJson(PORTAL_AUTH_KEY, next.portalAuth);
+  writeSessionJson(LAST_TICKET_KEY, sanitizePassForStorage(next.lastTicket));
   listeners.forEach((fn) => fn());
 }
 
 export function useSessionStore(): PreviewState {
-  const [snap, setSnap] = useState<PreviewState>(state);
+  const [snap, setSnap] = useState(state);
   useEffect(() => {
-    const onChange = () => setSnap(state);
-    listeners.add(onChange);
+    const sub = () => setSnap(state);
+    listeners.add(sub);
     return () => {
-      listeners.delete(onChange);
+      listeners.delete(sub);
     };
   }, []);
   return snap;
 }
 
-export function saveOwnSessionTicket(record: BookingRecord, contactVerify?: string) {
-  emit({
-    ...state,
-    lastTicket: record,
-    portalAuth: {
-      bookingNumber: record.bookingNumber,
-      contactVerify: contactVerify || record.email,
-    },
-  });
-}
-
-export function savePortalAuth(creds: PortalAuthCredentials | null) {
-  emit({
-    ...state,
-    portalAuth: creds,
-  });
-}
-
 export function togglePreviewDrill(drillId: string) {
   const exists = state.completedDrills.includes(drillId);
-  const completedDrills = exists
-    ? state.completedDrills.filter((d) => d !== drillId)
-    : [...state.completedDrills, drillId];
   emit({
     ...state,
-    completedDrills,
+    completedDrills: exists
+      ? state.completedDrills.filter((d) => d !== drillId)
+      : [...state.completedDrills, drillId],
   });
 }
 
 export function setPreviewPain(score: number, trackId?: "healthy" | "patellar" | "achilles") {
-  const clamped = Math.min(10, Math.max(0, Math.round(score)));
-  const resolvedTrack =
-    trackId ??
-    (clamped >= 3
-      ? state.activePainTrackId === "achilles"
-        ? "achilles"
-        : "patellar"
-      : "healthy");
   emit({
     ...state,
-    morningPainScore: clamped,
-    activePainTrackId: resolvedTrack,
+    morningPainScore: Math.max(0, Math.min(10, Math.round(score))),
+    activePainTrackId: trackId ?? state.activePainTrackId,
+  });
+}
+
+export function saveOwnSessionTicket(ticket: BookingPassSummary) {
+  emit({
+    ...state,
+    lastTicket: sanitizePassForStorage(ticket),
+  });
+}
+
+export function clearOwnSessionTicket() {
+  emit({
+    ...state,
+    lastTicket: null,
   });
 }

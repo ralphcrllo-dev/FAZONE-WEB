@@ -1,8 +1,8 @@
 {
-  "title": "FA Zone Website",
-  "description": "FA Zone empowers basketball and volleyball athletes to enhance their performance through specialized training programs, injury prevention, and community support.",
+  "title": "FA Zone · Vertical Jump Training & Court Rentals (North Caloocan)",
+  "description": "Vertical jump assessments, rim-attack coaching, 8-week jump training, and basketball & pickleball court rentals inside Thunderbird, North Caloocan.",
   "robots": {
-    "index": false
+    "index": true
   },
   "icons": {
     "icon": "/.figma/make/favicon.png"

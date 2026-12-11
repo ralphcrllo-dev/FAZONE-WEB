@@ -2,13 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
 import { BUSINESS, getCoachById, MESSENGER_URL } from "../config";
 import {
-  DEFAULT_PAY_METHOD,
   DEFAULT_SOURCE_CHANNEL,
   type BookingState,
+  getPayMethodLabel,
   getProgram,
   isCourtRentalMode,
   longDate,
-  PAY_METHODS,
   peso,
   SOURCE_CHANNELS,
 } from "../data";
@@ -21,9 +20,20 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
   const [serverPass, setServerPass] = useState<BookingPassSummary | null>(null);
   const [checkingGateway, setCheckingGateway] = useState(false);
   const { lastTicket } = useSessionStore();
-  const params = parseHashParams();
-  const ticketToken = params.token?.trim() || "";
-  const bookingParam = params.booking?.trim().toUpperCase() || "";
+  const initialParams = parseHashParams();
+  const [ticketToken] = useState(() => initialParams.token?.trim() || "");
+  const bookingParam = initialParams.booking?.trim().toUpperCase() || "";
+  const gatewayParam = initialParams.gateway || "";
+
+  // Scrub signed ticket token from URL hash right after capture so browser history and screenshots stay safe
+  useEffect(() => {
+    if (!initialParams.token) return;
+    const cleanParams = new URLSearchParams();
+    if (bookingParam) cleanParams.set("booking", bookingParam);
+    if (gatewayParam) cleanParams.set("gateway", gatewayParam);
+    const nextHash = cleanParams.toString() ? `#/success?${cleanParams.toString()}` : "#/success";
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+  }, [bookingParam, gatewayParam, initialParams.token]);
 
   const refreshPassStatus = useCallback(async () => {
     if (!bookingParam || !ticketToken) return null;
@@ -61,7 +71,6 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
     };
   }, [bookingParam, ticketToken, refreshPassStatus]);
 
-  // Support browser refresh via signed query pass OR session-stored ticket matching ?booking=
   const activeTicket =
     lastTicket && (!bookingParam || lastTicket.bookingNumber.toUpperCase() === bookingParam)
       ? lastTicket
@@ -88,7 +97,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
   const displayStatus =
     serverPass?.status ??
     activeTicket?.status ??
-    (displayMethodId === "cash" ? "CASH_HOLD" : params.gateway === "paymongo" ? "PENDING_PAYMENT" : "PENDING_VERIFICATION");
+    (gatewayParam === "paymongo" ? "PENDING_PAYMENT" : "PENDING_VERIFICATION");
 
   if (!displayProgram || !displayDate || !displayTime || !displayBookingNumber) {
     return (
@@ -98,14 +107,14 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
             No booking ticket in this session
           </h1>
           <p className="flow-sub">
-            Reserve a session or open the Athlete Portal using your ticket code and email or mobile last 4 digits.
+            Reserve a session or open the Athlete Portal using your ticket code and registered email.
           </p>
           <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", justifyContent: "center" }}>
             <button type="button" className="fa-btn fa-btn--primary" onClick={() => go("book")}>
               Book session
             </button>
             <button type="button" className="fa-btn fa-btn--ghost" onClick={() => go("dashboard")}>
-              Athlete Portal lookup
+              Athlete Portal login
             </button>
           </div>
         </div>
@@ -113,14 +122,13 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
     );
   }
 
-  const paidOnSite = displayStatus === "CASH_HOLD";
+  const isLegacyCashHold = displayStatus === "CASH_HOLD";
   const isConfirmed = displayStatus === "PAID_CONFIRMED" || displayStatus === "CHECKED_IN";
   const isGatewayPending = displayStatus === "PENDING_PAYMENT";
   const isReleased = displayStatus === "EXPIRED" || displayStatus === "CANCELLED";
   const isCourtRental = isCourtRentalMode(displayProgram.mode);
   const assignedCoach = getCoachById(displayCoachId || displayProgram.defaultCoachId);
   const sourceChannel = SOURCE_CHANNELS.find((c) => c.id === displaySourceId) ?? DEFAULT_SOURCE_CHANNEL;
-  const payMethod = PAY_METHODS.find((m) => m.id === displayMethodId) ?? DEFAULT_PAY_METHOD;
 
   const copyTicketNumber = () => {
     if (!navigator.clipboard) return;
@@ -141,15 +149,15 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
         </div>
 
         <p className="eyebrow" style={{ color: isReleased ? "#f59e0b" : "var(--fa-green)", fontWeight: 600 }}>
-          {paidOnSite
-            ? "Front desk cash hold reserved"
+          {isLegacyCashHold
+            ? "Legacy cash reservation"
             : isConfirmed
               ? "Payment verified"
               : isGatewayPending
-                ? "Awaiting PayMongo payment confirmation"
+                ? "Awaiting online payment confirmation"
                 : isReleased
                   ? "Checkout hold expired or cancelled"
-                  : "Booking received · Pending payment verification"}
+                  : "Booking received · Pending online payment verification"}
         </p>
 
         <h1
@@ -160,23 +168,21 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
             letterSpacing: "-0.03em",
           }}
         >
-          {paidOnSite
-            ? "Court slot reserved"
-            : isConfirmed
-              ? "Booking confirmed"
-              : isGatewayPending
-                ? "Checkout payment pending"
-                : isReleased
-                  ? "Slot hold released"
-                  : "Reservation locked"}
+          {isConfirmed
+            ? "Booking confirmed"
+            : isGatewayPending
+              ? "Checkout payment pending"
+              : isReleased
+                ? "Slot hold released"
+                : "Reservation saved"}
         </h1>
         <p className="flow-sub">
-          {paidOnSite
-            ? `Your North Caloocan slot${isCourtRental ? "" : ` with ${assignedCoach.name}`} is held. Pay at the front desk 15 minutes before start.`
+          {isLegacyCashHold
+            ? `Your North Caloocan slot${isCourtRental ? "" : ` with ${assignedCoach.name}`} is recorded under an earlier hold.`
             : isConfirmed
               ? `Payment verified. Your ${isCourtRental ? "Thunderbird court rental" : `session with ${assignedCoach.name} and Athlete Portal access`} ${isCourtRental ? "is" : "are"} active.`
               : isGatewayPending
-                ? "PayMongo is finishing confirmation for your payment. Stay on this page for a few seconds or refresh status below."
+                ? "Checkout is finishing confirmation for your payment. Stay on this page for a few seconds or refresh status below."
                 : isReleased
                   ? "This reservation expired before payment cleared and the court slot reopened. Book another slot when ready."
                   : `We saved your reservation and reference number (${displayPaymentRef}). Message your receipt screenshot on Messenger to speed up verification.`}
@@ -257,13 +263,13 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
               </dd>
             </div>
             <div>
-              <dt>{paidOnSite ? "Amount due on site" : "Total amount"}</dt>
+              <dt>Total amount</dt>
               <dd>
                 <strong style={{ color: "var(--fa-green)", fontSize: "1.15rem", fontFamily: "var(--fa-mono)" }}>
                   {peso(displayTotalPhp)}
                 </strong>
                 <br />
-                <small>{payMethod.name}</small>
+                <small>{getPayMethodLabel(displayMethodId)}</small>
               </dd>
             </div>
             <div>
@@ -302,7 +308,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
               {checkingGateway ? "Checking payment..." : "Refresh payment status"}
             </button>
           )}
-          {!paidOnSite && !isConfirmed && !isGatewayPending && !isReleased && (
+          {!isLegacyCashHold && !isConfirmed && !isGatewayPending && !isReleased && (
             <a
               className="fa-btn fa-btn--primary cta-button"
               href={MESSENGER_URL}
@@ -319,7 +325,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
           ) : (
             <button
               type="button"
-              className={!paidOnSite && !isConfirmed ? "fa-btn fa-btn--ghost" : "fa-btn fa-btn--primary cta-button"}
+              className={!isConfirmed ? "fa-btn fa-btn--ghost" : "fa-btn fa-btn--primary cta-button"}
               onClick={() => go("dashboard")}
             >
               {isCourtRental ? "Open Court Pass & Portal" : "Open Athlete Portal"}

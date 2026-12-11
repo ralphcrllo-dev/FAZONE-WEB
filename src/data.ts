@@ -270,20 +270,14 @@ export const PAY_METHODS: PayMethod[] = [
       "Your booking pass and Athlete Portal activate right after PayMongo confirms",
     ],
   },
-  {
-    id: "cash",
-    name: "Cash On Site (North Caloocan Front Desk Hold)",
-    badge: "In-Person Sessions Only",
-    hint: "Hold your Thunderbird court slot now and pay cash 15 minutes before class. Disabled for Digital-only purchases.",
-    athleteFeeRate: 0,
-    fixedFeePhp: 0,
-    steps: [
-      "Your North Caloocan slot is held under status CASH HOLD",
-      "Arrive 15 minutes before your session to settle at the front desk",
-      "Send a quick Messenger notice if you run late so we keep your slot",
-    ],
-  },
 ];
+
+export function getPayMethodLabel(id: PayMethodId | string): string {
+  const matched = PAY_METHODS.find((m) => m.id === id);
+  if (matched) return matched.name;
+  if (id === "cash") return "Cash On Site (Legacy Reservation)";
+  return "Online Transfer";
+}
 
 export const DEFAULT_PAY_METHOD: PayMethod = PAY_METHODS[0] ?? {
   id: "qrph",
@@ -306,6 +300,9 @@ export interface AthleteInfo {
   fullName: string;
   age: string;
   guardianConsent: boolean;
+  guardianName: string;
+  guardianPhone: string;
+  privacyConsent: boolean;
   sport: string;
   phone: string;
   email: string;
@@ -325,6 +322,9 @@ export const EMPTY_ATHLETE: AthleteInfo = {
   fullName: "",
   age: "",
   guardianConsent: false,
+  guardianName: "",
+  guardianPhone: "",
+  privacyConsent: false,
   sport: "",
   phone: "",
   email: "",

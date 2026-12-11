@@ -101,6 +101,8 @@ export default function Admin({
 
   const [videoDrafts, setVideoDrafts] = useState<Record<string, string>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -232,12 +234,18 @@ export default function Admin({
   });
 
   const runAdminMutation = async (payload: Record<string, unknown>) => {
+    setMutationError(null);
     try {
       const updated = await adminPostAction(payload);
       setSnapshot(updated);
-    } catch {
-      // Reload clean session state if cookie expired
-      setSnapshot(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Coach admin operation failed.";
+      if (/unauthorized|sign in again|not signed in|expired/i.test(msg)) {
+        setAuthError(msg);
+        setSnapshot(null);
+      } else {
+        setMutationError(msg);
+      }
     }
   };
 
@@ -286,8 +294,12 @@ export default function Admin({
 
   const exportCsv = () => {
     const headers = ["BookingNumber", "Status", "Program", "Date", "Time", "Coach", "Athlete", "Phone", "Email", "AmountPHP", "Ref"];
-    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = bookings.map((b) =>
+    const esc = (v: unknown) => {
+      const raw = String(v ?? "");
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const rows = filteredBookings.map((b) =>
       [b.bookingNumber, b.status, b.programName, b.date, b.time, b.coachId, b.athleteName, b.phone, b.email, b.totalAmountPhp, b.paymentReference]
         .map(esc)
         .join(",")
@@ -321,6 +333,11 @@ export default function Admin({
             {catalogSync?.status === "error" && catalogSync.error && (
               <p className="field-error" style={{ marginTop: "0.35rem" }}>
                 Catalog sync notice: {catalogSync.error}
+              </p>
+            )}
+            {mutationError && (
+              <p className="field-error" role="alert" style={{ marginTop: "0.35rem" }}>
+                {mutationError}
               </p>
             )}
           </div>
@@ -370,7 +387,7 @@ export default function Admin({
             <strong style={{ fontFamily: "var(--fa-mono)", fontSize: "1.8rem", color: pendingVerifications.length > 0 ? "#f59e0b" : "var(--fa-white)" }}>
               {pendingVerifications.length} ({peso(pendingAmountPhp)})
             </strong>
-            <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>QR refs &amp; cash holds</p>
+            <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>Online transfer reviews</p>
           </article>
           <article className="dcard" style={{ border: "1px solid var(--fa-border)", padding: "1.1rem" }}>
             <p className="card-kicker" style={{ marginBottom: "0.25rem" }}>Open inquiries</p>
@@ -573,7 +590,7 @@ export default function Admin({
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
               <span className="muted" style={{ fontSize: "0.78rem", minWidth: "5rem" }}>Status:</span>
-              {(["ALL", "PENDING_VERIFICATION", "PENDING_PAYMENT", "CASH_HOLD", "PAID_CONFIRMED", "CHECKED_IN", "CANCELLED", "EXPIRED"] as const).map((st) => (
+              {(["ALL", "PENDING_VERIFICATION", "PENDING_PAYMENT", "PAID_CONFIRMED", "CHECKED_IN", "CANCELLED", "EXPIRED"] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -708,6 +725,39 @@ export default function Admin({
                 );
               })
             )}
+            {snapshot.hasMoreBookings && (
+              <div style={{ display: "flex", justifyContent: "center", paddingTop: "0.5rem" }}>
+                <button
+                  type="button"
+                  className="fa-btn fa-btn--ghost fa-btn--small"
+                  disabled={loadingMore}
+                  onClick={async () => {
+                    setLoadingMore(true);
+                    setMutationError(null);
+                    try {
+                      const nextPage = await adminCheckSession(250, bookings.length);
+                      if (nextPage.authenticated) {
+                        setSnapshot((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                bookings: [...prev.bookings, ...nextPage.bookings],
+                                hasMoreBookings: nextPage.hasMoreBookings,
+                              }
+                            : nextPage
+                        );
+                      }
+                    } catch (err) {
+                      setMutationError(err instanceof Error ? err.message : "Could not load older bookings.");
+                    } finally {
+                      setLoadingMore(false);
+                    }
+                  }}
+                >
+                  {loadingMore ? "Loading older bookings..." : "Load older bookings"}
+                </button>
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -764,8 +814,22 @@ export default function Admin({
             <div style={{ display: "grid", gap: "0.65rem" }}>
               {jumpLogs.slice().reverse().map((log) => (
                 <div key={log.id} style={{ padding: "0.85rem", borderRadius: "0.5rem", background: "var(--fa-black)", border: "1px solid var(--fa-border)" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem" }}>
-                    <strong>{log.athleteName} · {log.weekLabel} ({log.recordedDate})</strong>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                      <strong>{log.athleteName} · {log.weekLabel} ({log.recordedDate})</strong>
+                      <span
+                        style={{
+                          fontSize: "0.7rem",
+                          fontWeight: 600,
+                          padding: "0.12rem 0.45rem",
+                          borderRadius: "var(--fa-radius-pill)",
+                          border: log.coachVerified ? "1px solid var(--fa-green)" : "1px solid rgba(245, 158, 11, 0.55)",
+                          color: log.coachVerified ? "var(--fa-green)" : "#fbbf24",
+                        }}
+                      >
+                        {log.coachVerified ? "Coach verified" : "Self-logged"}
+                      </span>
+                    </div>
                     <strong style={{ color: "var(--fa-green)", fontFamily: "var(--fa-mono)" }}>
                       {toCm(log.verticalInches)} cm ({log.verticalInches.toFixed(1)} in)
                     </strong>

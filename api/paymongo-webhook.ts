@@ -1,4 +1,4 @@
-import { readRawBody, sendJson, type ApiRequest, type ApiResponse } from "./_lib/http.js";
+import { sendBookingPaidEmail } from "./_lib/email.js";
 import {
   getPaymentGatewayConfig,
   parsePaymongoWebhookEvent,
@@ -6,40 +6,55 @@ import {
 } from "./_lib/paymongo.js";
 import { markBookingExpiredOrCancelled, markBookingPaidFromGateway } from "./_lib/store.js";
 
-export const config = {
-  api: {
-    bodyParser: false,
-  },
-};
+function jsonResponse(status: number, payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store, no-cache, must-revalidate, private",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
 
-export default async function handler(req: ApiRequest, res: ApiResponse) {
-  if (req.method !== "POST") {
-    return sendJson(res, 405, { error: "Method not allowed." });
-  }
-
+export async function POST(request: Request): Promise<Response> {
   const gw = getPaymentGatewayConfig();
-  if (!gw.webhookConfigured) {
-    return sendJson(res, 503, { error: "PAYMONGO_WEBHOOK_SECRET is not configured." });
+  if (gw.activeMode !== "paymongo" || !gw.webhookConfigured) {
+    return jsonResponse(503, { error: "PayMongo webhook endpoint is inactive." });
   }
 
-  const rawRes = await readRawBody(req, 128 * 1024);
-  if (!rawRes.ok) {
-    return sendJson(res, 400, { error: rawRes.error });
+  const contentLenRaw = request.headers.get("content-length");
+  if (contentLenRaw) {
+    const len = Number(contentLenRaw);
+    if (Number.isFinite(len) && len > 128 * 1024) {
+      return jsonResponse(413, { error: "Webhook payload exceeded 128 KB limit." });
+    }
+  }
+
+  let rawBody = "";
+  try {
+    rawBody = await request.text();
+  } catch {
+    return jsonResponse(400, { error: "Unable to read webhook request body." });
+  }
+
+  if (Buffer.byteLength(rawBody, "utf8") > 128 * 1024) {
+    return jsonResponse(413, { error: "Webhook payload exceeded 128 KB limit." });
   }
 
   const sigCheck = verifyPaymongoWebhookSignature(
-    rawRes.raw,
-    req.headers["paymongo-signature"],
+    rawBody,
+    request.headers.get("paymongo-signature") ?? undefined,
     gw.webhookSecret,
     gw.secretKey
   );
   if (!sigCheck.valid) {
-    return sendJson(res, 401, { error: sigCheck.reason || "Invalid webhook signature." });
+    return jsonResponse(401, { error: sigCheck.reason || "Invalid webhook signature." });
   }
 
-  const event = parsePaymongoWebhookEvent(rawRes.raw);
+  const event = parsePaymongoWebhookEvent(rawBody);
   if (!event) {
-    return sendJson(res, 400, { error: "Malformed PayMongo webhook payload." });
+    return jsonResponse(400, { error: "Malformed PayMongo webhook payload." });
   }
 
   try {
@@ -53,11 +68,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
       if (!updated.ok) {
         if (updated.status === 404) {
-          return sendJson(res, 200, { received: true, unmatched: true, eventType: event.eventType });
+          return jsonResponse(200, { received: true, unmatched: true, eventType: event.eventType });
         }
-        return sendJson(res, updated.status, { error: updated.error });
+        return jsonResponse(updated.status, { error: updated.error });
       }
-      return sendJson(res, 200, {
+      if (!updated.alreadyPaid) {
+        await sendBookingPaidEmail(updated.booking).catch(() => {});
+      }
+      return jsonResponse(200, {
         received: true,
         outcome: "paid",
         bookingNumber: updated.booking.bookingNumber,
@@ -71,15 +89,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         event.checkoutSessionId,
         "EXPIRED"
       );
-      return sendJson(res, 200, {
+      return jsonResponse(200, {
         received: true,
         outcome: "expired",
         bookingNumber: expired?.bookingNumber ?? event.bookingNumber,
       });
     }
 
-    return sendJson(res, 200, { received: true, outcome: "ignored", eventType: event.eventType });
+    return jsonResponse(200, { received: true, outcome: "ignored", eventType: event.eventType });
   } catch {
-    return sendJson(res, 500, { error: "Webhook state update failed." });
+    return jsonResponse(500, { error: "Webhook state update failed." });
   }
+}
+
+export async function GET(): Promise<Response> {
+  return jsonResponse(405, { error: "Method not allowed." });
 }

@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
 import {
+  BOOKING_CODE_REGEX,
+  BOOKING_HOLD_TTL_MS,
   CATALOG_PROGRAMS,
   computeCatalogFees,
   DIGITAL_SLOT_LABEL,
   findCatalogProgram,
+  MAX_UNPAID_ACTIVE_HOLDS,
   TIME_SLOTS,
   type CoachId,
   type PainTrackId,
@@ -11,7 +14,14 @@ import {
   type ProgramId,
   type SourceChannelId,
 } from "../../shared/catalog.js";
-import { normalizePhoneLast4, type ValidatedBookingInput, type ValidatedInquiryInput } from "./security.js";
+import {
+  generateSixDigitOtp,
+  hashPortalOtp,
+  normalizePhMobileDigits,
+  verifyPortalOtpHash,
+  type ValidatedBookingInput,
+  type ValidatedInquiryInput,
+} from "./security.js";
 
 export type BookingRecordStatus =
   | "PENDING_VERIFICATION"
@@ -22,7 +32,13 @@ export type BookingRecordStatus =
   | "CANCELLED"
   | "EXPIRED";
 
-export const CHECKOUT_HOLD_TTL_MS = 25 * 60 * 1000;
+export const CHECKOUT_HOLD_TTL_MS = BOOKING_HOLD_TTL_MS;
+const MAX_JUMP_LOGS_PER_BOOKING = 100;
+const MAX_VIDEOS_PER_BOOKING = 25;
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
+const PORTAL_LOCKOUT_MS = 15 * 60 * 1000;
+const MAX_PORTAL_FAILED_ATTEMPTS = 5;
 
 export function isBookingEntitled(booking: Pick<BookingRecord, "status">): boolean {
   return booking.status === "PAID_CONFIRMED" || booking.status === "CHECKED_IN";
@@ -59,6 +75,9 @@ export interface BookingRecord {
   athleteName: string;
   age: number;
   guardianConsent: boolean;
+  guardianName?: string;
+  guardianPhone?: string;
+  consentAcceptedAt?: string | null;
   sport: string;
   phone: string;
   email: string;
@@ -99,6 +118,7 @@ export interface JumpLogRecord {
   verticalInches: number;
   coachId: CoachId;
   coachNote: string;
+  coachVerified: boolean;
 }
 
 export interface VideoSubmissionRecord {
@@ -117,6 +137,10 @@ export interface InquiryRecord {
   id: string;
   name: string;
   age: string;
+  guardianConsent?: boolean;
+  guardianName?: string;
+  guardianPhone?: string;
+  consentAcceptedAt?: string | null;
   phone: string;
   email: string;
   sourceChannel: SourceChannelId;
@@ -126,6 +150,16 @@ export interface InquiryRecord {
   createdAt: string;
   resolved: boolean;
 }
+
+interface PortalAuthState {
+  otpHash: string | null;
+  otpExpiresAtMs: number;
+  otpSentAtMs: number;
+  attempts: number;
+  lockedUntilMs: number;
+}
+
+const memPortalSecurity = new Map<string, PortalAuthState>();
 
 // Local-dev memory store (starts empty of sample client PII for strict privacy).
 // When SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY exist, PostgREST REST API backs every call.
@@ -258,7 +292,7 @@ async function sbFetch<T>(pathAndQuery: string, init?: RequestInit): Promise<T> 
 
 function makeBookingNumber(dateIso: string): string {
   const datePart = dateIso.replace(/-/g, "").slice(2);
-  const rand = randomBytes(2).toString("hex").toUpperCase();
+  const rand = randomBytes(4).toString("hex").toUpperCase();
   return `FAZ-${datePart}-${rand}`;
 }
 
@@ -291,6 +325,9 @@ interface SbBookingRow {
   athlete_name: string;
   age: number;
   guardian_consent: boolean;
+  guardian_name?: string | null;
+  guardian_phone?: string | null;
+  consent_accepted_at?: string | null;
   sport: string;
   phone: string;
   email: string;
@@ -318,6 +355,11 @@ interface SbBookingRow {
   paid_at?: string | null;
   expires_at?: string | null;
   webhook_event_id?: string | null;
+  portal_otp_hash?: string | null;
+  portal_otp_expires_at?: string | null;
+  portal_otp_attempts?: number | null;
+  portal_otp_locked_until?: string | null;
+  portal_otp_sent_at?: string | null;
   created_at: string;
 }
 
@@ -333,6 +375,9 @@ function mapSbBooking(r: SbBookingRow): BookingRecord {
     athleteName: r.athlete_name,
     age: Number(r.age),
     guardianConsent: Boolean(r.guardian_consent),
+    guardianName: r.guardian_name || "",
+    guardianPhone: r.guardian_phone || "",
+    consentAcceptedAt: r.consent_accepted_at ?? null,
     sport: r.sport,
     phone: r.phone,
     email: r.email,
@@ -455,6 +500,33 @@ export async function getPublicSlotAvailability(
   return { maxCapacity, slots };
 }
 
+function normalizeRefKey(ref: string): string {
+  return ref.trim().toLowerCase();
+}
+
+function isPlaceholderRef(ref: string): boolean {
+  const key = normalizeRefKey(ref);
+  return !key || key === "cash_hold_front_desk" || key === "paymongo_pending";
+}
+
+function extractRpcFailure(errText: string): { status: number; message: string } | null {
+  for (const [marker, status] of [
+    ["FAZ_HOLD_LIMIT:", 429],
+    ["FAZ_SLOT_CONFLICT:", 409],
+    ["FAZ_SLOT_FULL:", 409],
+    ["FAZ_DUPLICATE_REF:", 409],
+  ] as const) {
+    const idx = errText.indexOf(marker);
+    if (idx >= 0) {
+      const rest = errText.slice(idx + marker.length);
+      const quoteEnd = rest.search(/["\n\r]/);
+      const cleanMsg = (quoteEnd >= 0 ? rest.slice(0, quoteEnd) : rest).trim();
+      return { status, message: cleanMsg || "Booking request conflict." };
+    }
+  }
+  return null;
+}
+
 export async function createBookingRecord(
   input: ValidatedBookingInput,
   mode: "manual" | "paymongo" = "manual"
@@ -464,43 +536,30 @@ export async function createBookingRecord(
     return { ok: false, status: 400, error: "Invalid program selected." };
   }
 
-  if (prog.mode !== "DIGITAL_PROGRAM") {
-    const avail = await getPublicSlotAvailability(input.date, input.programId);
-    const slotInfo = avail.slots[input.time];
-    if (!slotInfo || slotInfo.remaining <= 0) {
-      return {
-        ok: false,
-        status: 409,
-        error: slotInfo?.blockedBy
-          ? `Slot unavailable (${slotInfo.blockedBy}). Pick another hour.`
-          : "Selected time slot is full. Pick another time slot.",
-      };
-    }
-  }
-
   const fees = computeCatalogFees(input.programId, input.method);
   const bookingNumber = makeBookingNumber(input.date);
-  const status: BookingRecordStatus =
-    mode === "paymongo" && input.method !== "cash"
-      ? "PENDING_PAYMENT"
-      : input.method === "cash"
-        ? "CASH_HOLD"
-        : "PENDING_VERIFICATION";
+  const status: BookingRecordStatus = mode === "paymongo" ? "PENDING_PAYMENT" : "PENDING_VERIFICATION";
   const expiresAtIso =
     status === "PENDING_PAYMENT" ? new Date(Date.now() + CHECKOUT_HOLD_TTL_MS).toISOString() : null;
+  const consentAcceptedAt = input.privacyConsent ? new Date().toISOString() : null;
+  const slotTime = prog.mode === "DIGITAL_PROGRAM" ? DIGITAL_SLOT_LABEL : input.time;
+  const paymentRefValue = input.paymentReference || (status === "PENDING_PAYMENT" ? "PAYMONGO_PENDING" : "");
 
   if (getSupabaseConfig()) {
     await syncCatalogProgramsToSupabase().catch(() => {});
-    const payload: Record<string, unknown> = {
+    const fullPayload: Record<string, unknown> = {
       booking_number: bookingNumber,
-      payment_reference: input.paymentReference || (status === "PENDING_PAYMENT" ? "PAYMONGO_PENDING" : ""),
+      payment_reference: paymentRefValue,
       program_id: prog.id,
       program_name: prog.name,
       slot_date: input.date,
-      slot_time: prog.mode === "DIGITAL_PROGRAM" ? DIGITAL_SLOT_LABEL : input.time,
+      slot_time: slotTime,
       athlete_name: input.fullName,
       age: input.age,
       guardian_consent: input.guardianConsent,
+      guardian_name: input.guardianName,
+      guardian_phone: input.guardianPhone,
+      consent_accepted_at: consentAcceptedAt,
       sport: input.sport,
       phone: input.phone,
       email: input.email,
@@ -526,11 +585,112 @@ export async function createBookingRecord(
       ...(expiresAtIso ? { expires_at: expiresAtIso } : {}),
     };
 
-    const inserted = await sbFetch<SbBookingRow[]>("bookings", {
-      method: "POST",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify(payload),
+    try {
+      const rpcRows = await sbFetch<SbBookingRow[]>("rpc/create_booking_atomic", {
+        method: "POST",
+        body: JSON.stringify({
+          p_payload: fullPayload,
+          p_max_capacity: prog.maxCapacity,
+          p_mode: prog.mode,
+        }),
+      });
+      const rpcRow = rpcRows?.[0];
+      if (rpcRow) {
+        return { ok: true, booking: mapSbBooking(rpcRow) };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      const mapped = extractRpcFailure(msg);
+      if (mapped) {
+        return { ok: false, status: mapped.status, error: mapped.message };
+      }
+      if (!msg.includes("PGRST202") && !msg.includes("Could not find the function")) {
+        throw err;
+      }
+    }
+
+    // Fallback when migration SQL 20261211_tier0_security_email.sql is not yet applied on Supabase
+    const holdQs = new URLSearchParams({
+      select: "id,status,created_at,email,phone",
+      status: "in.(PENDING_VERIFICATION,PENDING_PAYMENT)",
     });
+    const activeHolds = await sbFetch<
+      { id: string; status: BookingRecordStatus; created_at: string; email: string; phone: string }[]
+    >(`bookings?${holdQs.toString()}`);
+    const inputPhoneNorm = normalizePhMobileDigits(input.phone);
+    const matchingHolds = (activeHolds ?? []).filter((row) => {
+      if (row.status === "PENDING_PAYMENT" && isCheckoutHoldExpired(row.created_at)) return false;
+      return (
+        row.email.trim().toLowerCase() === input.email.toLowerCase() ||
+        normalizePhMobileDigits(row.phone) === inputPhoneNorm
+      );
+    });
+    if (matchingHolds.length >= MAX_UNPAID_ACTIVE_HOLDS) {
+      return {
+        ok: false,
+        status: 429,
+        error: "You already have active pending reservations. Wait for coach verification or cancel an older booking first.",
+      };
+    }
+
+    if (!isPlaceholderRef(paymentRefValue)) {
+      const refQs = new URLSearchParams({
+        select: "id,payment_reference",
+        payment_reference: `ilike.${paymentRefValue.trim()}`,
+        status: "not.in.(CANCELLED,EXPIRED)",
+        limit: "1",
+      });
+      const refMatches = await sbFetch<{ id: string }[]>(`bookings?${refQs.toString()}`);
+      if (refMatches.length > 0) {
+        return {
+          ok: false,
+          status: 409,
+          error: "This payment reference number is already linked to an active booking. Check your receipt or message our coaches.",
+        };
+      }
+    }
+
+    if (prog.mode !== "DIGITAL_PROGRAM") {
+      const avail = await getPublicSlotAvailability(input.date, input.programId);
+      const slotInfo = avail.slots[input.time];
+      if (!slotInfo || slotInfo.remaining <= 0) {
+        return {
+          ok: false,
+          status: 409,
+          error: slotInfo?.blockedBy
+            ? `Slot unavailable (${slotInfo.blockedBy}). Pick another hour.`
+            : "Selected time slot is full. Pick another time slot.",
+        };
+      }
+    }
+
+    let inserted: SbBookingRow[];
+    try {
+      inserted = await sbFetch<SbBookingRow[]>("bookings", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(fullPayload),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("23505") && msg.includes("payment_ref")) {
+        return {
+          ok: false,
+          status: 409,
+          error: "This payment reference number is already linked to an active booking. Check your receipt or message our coaches.",
+        };
+      }
+      if (!msg.includes("PGRST204")) throw err;
+      const legacyPayload = { ...fullPayload };
+      delete legacyPayload.guardian_name;
+      delete legacyPayload.guardian_phone;
+      delete legacyPayload.consent_accepted_at;
+      inserted = await sbFetch<SbBookingRow[]>("bookings", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(legacyPayload),
+      });
+    }
     const row = inserted[0];
     if (!row) throw new Error("Failed to save booking in Supabase.");
 
@@ -553,17 +713,69 @@ export async function createBookingRecord(
     return { ok: true, booking: mapSbBooking(row) };
   }
 
+  // Local-memory mode: execute hold check, duplicate ref check, availability, and insert synchronously
+  const inputPhoneNorm = normalizePhMobileDigits(input.phone);
+  const memHolds = memBookings.filter((b) => {
+    if (b.status !== "PENDING_VERIFICATION" && b.status !== "PENDING_PAYMENT") return false;
+    if (isPendingBookingExpired(b)) return false;
+    return (
+      b.email.trim().toLowerCase() === input.email.toLowerCase() ||
+      normalizePhMobileDigits(b.phone) === inputPhoneNorm
+    );
+  });
+  if (memHolds.length >= MAX_UNPAID_ACTIVE_HOLDS) {
+    return {
+      ok: false,
+      status: 429,
+      error: "You already have active pending reservations. Wait for coach verification or cancel an older booking first.",
+    };
+  }
+
+  if (!isPlaceholderRef(paymentRefValue)) {
+    const key = normalizeRefKey(paymentRefValue);
+    const dup = memBookings.some(
+      (b) =>
+        b.status !== "CANCELLED" &&
+        b.status !== "EXPIRED" &&
+        normalizeRefKey(b.paymentReference) === key
+    );
+    if (dup) {
+      return {
+        ok: false,
+        status: 409,
+        error: "This payment reference number is already linked to an active booking. Check your receipt or message our coaches.",
+      };
+    }
+  }
+
+  if (prog.mode !== "DIGITAL_PROGRAM") {
+    const avail = await getPublicSlotAvailability(input.date, input.programId);
+    const slotInfo = avail.slots[input.time];
+    if (!slotInfo || slotInfo.remaining <= 0) {
+      return {
+        ok: false,
+        status: 409,
+        error: slotInfo?.blockedBy
+          ? `Slot unavailable (${slotInfo.blockedBy}). Pick another hour.`
+          : "Selected time slot is full. Pick another time slot.",
+      };
+    }
+  }
+
   const record: BookingRecord = {
     id: `bk-${Date.now()}-${randomBytes(2).toString("hex")}`,
     bookingNumber,
-    paymentReference: input.paymentReference || (status === "PENDING_PAYMENT" ? "PAYMONGO_PENDING" : ""),
+    paymentReference: paymentRefValue,
     programId: prog.id,
     programName: prog.name,
     date: input.date,
-    time: prog.mode === "DIGITAL_PROGRAM" ? DIGITAL_SLOT_LABEL : input.time,
+    time: slotTime,
     athleteName: input.fullName,
     age: input.age,
     guardianConsent: input.guardianConsent,
+    guardianName: input.guardianName,
+    guardianPhone: input.guardianPhone,
+    consentAcceptedAt,
     sport: input.sport,
     phone: input.phone,
     email: input.email,
@@ -602,6 +814,7 @@ export async function createBookingRecord(
       verticalInches: input.currentVerticalIn,
       coachId: input.coachId,
       coachNote: `Self-reported baseline logged with booking (${prog.name}).`,
+      coachVerified: false,
     });
   }
 
@@ -609,41 +822,69 @@ export async function createBookingRecord(
 }
 
 export async function createInquiryRecord(input: ValidatedInquiryInput): Promise<InquiryRecord> {
+  const consentAcceptedAt = input.privacyConsent ? new Date().toISOString() : null;
   if (getSupabaseConfig()) {
-    const inserted = await sbFetch<
-      {
-        id: string;
-        name: string;
-        age: string;
-        phone: string;
-        email: string;
-        source_channel: SourceChannelId;
-        social_handle: string;
-        interest: string;
-        message: string;
-        resolved: boolean;
-        created_at: string;
-      }[]
-    >("inquiries", {
-      method: "POST",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({
-        name: input.name,
-        age: input.age,
-        phone: input.phone,
-        email: input.email,
-        source_channel: input.sourceChannel,
-        social_handle: input.socialHandle,
-        interest: input.interest,
-        message: input.message,
-      }),
-    });
+    const fullBody: Record<string, unknown> = {
+      name: input.name,
+      age: input.age,
+      guardian_consent: input.guardianConsent,
+      guardian_name: input.guardianName,
+      guardian_phone: input.guardianPhone,
+      consent_accepted_at: consentAcceptedAt,
+      phone: input.phone,
+      email: input.email,
+      source_channel: input.sourceChannel,
+      social_handle: input.socialHandle,
+      interest: input.interest,
+      message: input.message,
+    };
+    let inserted: {
+      id: string;
+      name: string;
+      age: string;
+      guardian_consent?: boolean;
+      guardian_name?: string;
+      guardian_phone?: string;
+      consent_accepted_at?: string | null;
+      phone: string;
+      email: string;
+      source_channel: SourceChannelId;
+      social_handle: string;
+      interest: string;
+      message: string;
+      resolved: boolean;
+      created_at: string;
+    }[];
+    try {
+      inserted = await sbFetch("inquiries", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(fullBody),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (!msg.includes("PGRST204")) throw err;
+      const legacyBody = { ...fullBody };
+      delete legacyBody.guardian_consent;
+      delete legacyBody.guardian_name;
+      delete legacyBody.guardian_phone;
+      delete legacyBody.consent_accepted_at;
+      inserted = await sbFetch("inquiries", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(legacyBody),
+      });
+    }
     const row = inserted[0];
     if (!row) throw new Error("Failed to insert inquiry.");
     return {
       id: row.id,
       name: row.name,
       age: row.age,
+      guardianConsent: Boolean(row.guardian_consent),
+      guardianName: row.guardian_name || "",
+      guardianPhone: row.guardian_phone || "",
+      consentAcceptedAt: row.consent_accepted_at ?? null,
       phone: row.phone,
       email: row.email,
       sourceChannel: row.source_channel,
@@ -657,7 +898,18 @@ export async function createInquiryRecord(input: ValidatedInquiryInput): Promise
 
   const rec: InquiryRecord = {
     id: `inq-${Date.now()}-${randomBytes(2).toString("hex")}`,
-    ...input,
+    name: input.name,
+    age: input.age,
+    guardianConsent: input.guardianConsent,
+    guardianName: input.guardianName,
+    guardianPhone: input.guardianPhone,
+    consentAcceptedAt,
+    phone: input.phone,
+    email: input.email,
+    sourceChannel: input.sourceChannel,
+    socialHandle: input.socialHandle,
+    interest: input.interest,
+    message: input.message,
     createdAt: formatManilaTimestamp(),
     resolved: false,
   };
@@ -665,17 +917,9 @@ export async function createInquiryRecord(input: ValidatedInquiryInput): Promise
   return rec;
 }
 
-async function findVerifiedBooking(
-  bookingNumber: string,
-  contactVerify: string
-): Promise<BookingRecord | null> {
+async function fetchBookingRowInternal(bookingNumber: string): Promise<SbBookingRow | BookingRecord | null> {
   const code = bookingNumber.trim().toUpperCase();
-  const verifier = contactVerify.trim().toLowerCase();
-  if (!/^FAZ-\d{6}-[A-Z0-9]{4}$/.test(code) || verifier.length < 4) {
-    return null;
-  }
-
-  let booking: BookingRecord | null = null;
+  if (!BOOKING_CODE_REGEX.test(code)) return null;
   if (getSupabaseConfig()) {
     const qs = new URLSearchParams({
       select: "*",
@@ -683,21 +927,251 @@ async function findVerifiedBooking(
       limit: "1",
     });
     const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`);
-    if (rows[0]) booking = mapSbBooking(rows[0]);
-  } else {
-    booking = memBookings.find((b) => b.bookingNumber.toUpperCase() === code) ?? null;
+    return rows[0] ?? null;
   }
-
-  if (!booking) return null;
-  const emailMatch = booking.email.toLowerCase() === verifier;
-  const phoneLast4 = normalizePhoneLast4(booking.phone);
-  const phoneMatch = verifier.replace(/\D/g, "").slice(-4) === phoneLast4 && phoneLast4.length === 4;
-  return emailMatch || phoneMatch ? booking : null;
+  return memBookings.find((b) => b.bookingNumber.toUpperCase() === code) ?? null;
 }
 
-export async function lookupAthletePortalData(bookingNumber: string, contactVerify: string) {
-  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
-  if (!booking) return null;
+export function sanitizeBookingForUnpaidStatus(booking: BookingRecord): BookingRecord {
+  return {
+    ...booking,
+    phone: "",
+    email: "",
+    guardianName: "",
+    guardianPhone: "",
+    injuryNotes: "",
+    paymentReference: "",
+    socialHandle: "",
+    heightCm: 0,
+    weightKg: 0,
+    standingReachCm: 0,
+    baselineVerticalIn: 0,
+    currentVerticalIn: 0,
+    completedDrills: [],
+    morningPainScore: 0,
+    activePainTrackId: "healthy",
+  };
+}
+
+async function readPortalAuthState(bookingNumber: string, sbRow: SbBookingRow | null): Promise<PortalAuthState> {
+  const mem = memPortalSecurity.get(bookingNumber);
+  if (sbRow && (sbRow.portal_otp_hash !== undefined || sbRow.portal_otp_locked_until !== undefined || mem === undefined)) {
+    return {
+      otpHash: sbRow.portal_otp_hash ?? mem?.otpHash ?? null,
+      otpExpiresAtMs: sbRow.portal_otp_expires_at ? Date.parse(sbRow.portal_otp_expires_at) : (mem?.otpExpiresAtMs ?? 0),
+      otpSentAtMs: sbRow.portal_otp_sent_at ? Date.parse(sbRow.portal_otp_sent_at) : (mem?.otpSentAtMs ?? 0),
+      attempts: Number(sbRow.portal_otp_attempts ?? mem?.attempts ?? 0),
+      lockedUntilMs: sbRow.portal_otp_locked_until ? Date.parse(sbRow.portal_otp_locked_until) : (mem?.lockedUntilMs ?? 0),
+    };
+  }
+  return mem ?? { otpHash: null, otpExpiresAtMs: 0, otpSentAtMs: 0, attempts: 0, lockedUntilMs: 0 };
+}
+
+async function persistPortalAuthState(bookingNumber: string, state: PortalAuthState): Promise<void> {
+  memPortalSecurity.set(bookingNumber, state);
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ booking_number: `eq.${bookingNumber}` });
+    try {
+      await sbFetch(`bookings?${qs.toString()}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          portal_otp_hash: state.otpHash,
+          portal_otp_expires_at: state.otpExpiresAtMs > 0 ? new Date(state.otpExpiresAtMs).toISOString() : null,
+          portal_otp_sent_at: state.otpSentAtMs > 0 ? new Date(state.otpSentAtMs).toISOString() : null,
+          portal_otp_attempts: state.attempts,
+          portal_otp_locked_until: state.lockedUntilMs > 0 ? new Date(state.lockedUntilMs).toISOString() : null,
+        }),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (!msg.includes("PGRST204")) throw err;
+    }
+  }
+}
+
+export async function requestBookingPortalOtp(
+  bookingNumber: string,
+  emailInput: string
+): Promise<
+  | { ok: true; booking: BookingRecord; otpCode: string; expiresMinutes: number }
+  | { ok: false; status: number; error: string }
+> {
+  const code = bookingNumber.trim().toUpperCase();
+  const cleanEmail = emailInput.trim().toLowerCase();
+  if (!BOOKING_CODE_REGEX.test(code) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    return { ok: false, status: 400, error: "Enter a valid FAZ booking code and registered email address." };
+  }
+
+  const rawRow = await fetchBookingRowInternal(code);
+  if (!rawRow) {
+    return { ok: false, status: 404, error: "Ticket code and registered email did not match a booking." };
+  }
+
+  const sbRow = "booking_number" in rawRow ? rawRow : null;
+  const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
+  if (booking.email.trim().toLowerCase() !== cleanEmail) {
+    return { ok: false, status: 404, error: "Ticket code and registered email did not match a booking." };
+  }
+
+  const state = await readPortalAuthState(booking.bookingNumber, sbRow);
+  const now = Date.now();
+  if (state.lockedUntilMs > now) {
+    const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
+    return { ok: false, status: 429, error: `Too many failed portal attempts. Retry in ${mins} min.` };
+  }
+  if (state.otpSentAtMs > 0 && now - state.otpSentAtMs < OTP_RESEND_COOLDOWN_MS) {
+    const secs = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - state.otpSentAtMs)) / 1000));
+    return { ok: false, status: 429, error: `Verification code recently sent. Wait ${secs}s before requesting another.` };
+  }
+
+  const otpCode = generateSixDigitOtp();
+  const otpHash = hashPortalOtp(booking.bookingNumber, otpCode);
+  if (!otpHash) {
+    return { ok: false, status: 503, error: "Portal security secret is not configured." };
+  }
+
+  await persistPortalAuthState(booking.bookingNumber, {
+    otpHash,
+    otpExpiresAtMs: now + OTP_TTL_MS,
+    otpSentAtMs: now,
+    attempts: 0,
+    lockedUntilMs: 0,
+  });
+
+  return {
+    ok: true,
+    booking,
+    otpCode,
+    expiresMinutes: Math.round(OTP_TTL_MS / 60000),
+  };
+}
+
+export async function verifyBookingPortalOtp(
+  bookingNumber: string,
+  emailInput: string,
+  otpCode: string
+): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
+  const code = bookingNumber.trim().toUpperCase();
+  const cleanEmail = emailInput.trim().toLowerCase();
+  const cleanOtp = otpCode.trim();
+  if (!BOOKING_CODE_REGEX.test(code) || !/^\d{6}$/.test(cleanOtp)) {
+    return { ok: false, status: 400, error: "Enter your booking code and the 6-digit verification code." };
+  }
+
+  const rawRow = await fetchBookingRowInternal(code);
+  if (!rawRow) {
+    return { ok: false, status: 404, error: "Invalid or expired verification code." };
+  }
+  const sbRow = "booking_number" in rawRow ? rawRow : null;
+  const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
+  if (booking.email.trim().toLowerCase() !== cleanEmail) {
+    return { ok: false, status: 404, error: "Invalid or expired verification code." };
+  }
+
+  const state = await readPortalAuthState(booking.bookingNumber, sbRow);
+  const now = Date.now();
+  if (state.lockedUntilMs > now) {
+    const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
+    return { ok: false, status: 429, error: `Portal temporarily locked. Retry in ${mins} min.` };
+  }
+  if (!state.otpHash || state.otpExpiresAtMs < now) {
+    return { ok: false, status: 401, error: "Verification code expired. Request a new 6-digit code." };
+  }
+
+  if (!verifyPortalOtpHash(booking.bookingNumber, cleanOtp, state.otpHash)) {
+    const nextAttempts = state.attempts + 1;
+    const locked = nextAttempts >= MAX_PORTAL_FAILED_ATTEMPTS;
+    await persistPortalAuthState(booking.bookingNumber, {
+      otpHash: locked ? null : state.otpHash,
+      otpExpiresAtMs: locked ? 0 : state.otpExpiresAtMs,
+      otpSentAtMs: state.otpSentAtMs,
+      attempts: nextAttempts,
+      lockedUntilMs: locked ? now + PORTAL_LOCKOUT_MS : 0,
+    });
+    return {
+      ok: false,
+      status: locked ? 429 : 401,
+      error: locked
+        ? "Too many incorrect codes. Portal access locked for 15 minutes."
+        : "Incorrect verification code. Check your email and try again.",
+    };
+  }
+
+  await persistPortalAuthState(booking.bookingNumber, {
+    otpHash: null,
+    otpExpiresAtMs: 0,
+    otpSentAtMs: state.otpSentAtMs,
+    attempts: 0,
+    lockedUntilMs: 0,
+  });
+
+  return { ok: true, booking };
+}
+
+export async function verifyBookingStrictCredentials(
+  bookingNumber: string,
+  emailInput: string,
+  phoneInput: string
+): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
+  const code = bookingNumber.trim().toUpperCase();
+  const cleanEmail = emailInput.trim().toLowerCase();
+  const cleanPhone = normalizePhMobileDigits(phoneInput);
+  if (!BOOKING_CODE_REGEX.test(code) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail) || cleanPhone.length < 11) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Enter your FAZ booking code, full registered email, and full Philippine mobile number.",
+    };
+  }
+
+  const rawRow = await fetchBookingRowInternal(code);
+  if (!rawRow) {
+    return { ok: false, status: 404, error: "Booking credentials did not match any record." };
+  }
+  const sbRow = "booking_number" in rawRow ? rawRow : null;
+  const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
+
+  const state = await readPortalAuthState(booking.bookingNumber, sbRow);
+  const now = Date.now();
+  if (state.lockedUntilMs > now) {
+    const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
+    return { ok: false, status: 429, error: `Portal temporarily locked. Retry in ${mins} min.` };
+  }
+
+  const emailMatches = booking.email.trim().toLowerCase() === cleanEmail;
+  const phoneMatches = normalizePhMobileDigits(booking.phone) === cleanPhone;
+  if (!emailMatches || !phoneMatches) {
+    const nextAttempts = state.attempts + 1;
+    const locked = nextAttempts >= MAX_PORTAL_FAILED_ATTEMPTS;
+    await persistPortalAuthState(booking.bookingNumber, {
+      ...state,
+      attempts: nextAttempts,
+      lockedUntilMs: locked ? now + PORTAL_LOCKOUT_MS : 0,
+    });
+    return {
+      ok: false,
+      status: locked ? 429 : 404,
+      error: locked
+        ? "Too many failed attempts. Ticket lookup locked for 15 minutes."
+        : "Booking credentials did not match any record.",
+    };
+  }
+
+  if (state.attempts > 0 || state.lockedUntilMs > 0) {
+    await persistPortalAuthState(booking.bookingNumber, {
+      ...state,
+      attempts: 0,
+      lockedUntilMs: 0,
+    });
+  }
+
+  return { ok: true, booking };
+}
+
+export async function getPortalDataByBookingNumber(bookingNumber: string) {
+  const rawRow = await fetchBookingRowInternal(bookingNumber);
+  if (!rawRow) return null;
+  const booking = "booking_number" in rawRow ? mapSbBooking(rawRow) : (rawRow as BookingRecord);
 
   const portalEntitled = isBookingEntitled(booking);
   const portalNotice = portalEntitled
@@ -705,14 +1179,14 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
     : booking.status === "CANCELLED" || booking.status === "EXPIRED"
       ? "This booking is inactive. Submit a new booking to unlock portal features."
       : booking.status === "PENDING_PAYMENT"
-        ? "Awaiting online checkout completion. Complete PayMongo checkout to activate your portal."
+        ? "Awaiting online checkout completion."
         : booking.status === "CASH_HOLD"
-          ? "Court slot held for cash payment at check-in. Full digital portal tools unlock once marked Paid or Checked In."
-          : "Payment verification pending. Coach confirmation (or PayMongo settlement) unlocks 8-Week drills, jump logs, and video review.";
+          ? "Legacy cash reservation held for front desk check-in. Portal tools unlock once marked Paid or Checked In."
+          : "Payment verification pending. Coach confirmation of your reference unlocks 8-Week Phases 2-3, jump logs, and video review.";
 
   if (!portalEntitled) {
     return {
-      booking,
+      booking: sanitizeBookingForUnpaidStatus(booking),
       portalEntitled: false,
       portalNotice,
       jumpLogs: [],
@@ -725,11 +1199,13 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
       select: "*",
       booking_number: `eq.${booking.bookingNumber}`,
       order: "created_at.asc",
+      limit: String(MAX_JUMP_LOGS_PER_BOOKING),
     });
     const vidQs = new URLSearchParams({
       select: "*",
       booking_number: `eq.${booking.bookingNumber}`,
       order: "created_at.desc",
+      limit: String(MAX_VIDEOS_PER_BOOKING),
     });
     const [logsRaw, vidsRaw] = await Promise.all([
       sbFetch<
@@ -743,6 +1219,7 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
           vertical_inches: number;
           coach_id: CoachId;
           coach_note: string;
+          coach_verified?: boolean | null;
         }[]
       >(`jump_logs?${logQs.toString()}`),
       sbFetch<
@@ -773,6 +1250,7 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
         verticalInches: Number(l.vertical_inches),
         coachId: l.coach_id,
         coachNote: l.coach_note,
+        coachVerified: Boolean(l.coach_verified),
       })),
       videoSubmissions: vidsRaw.map((v) => ({
         id: v.id,
@@ -796,14 +1274,14 @@ export async function lookupAthletePortalData(bookingNumber: string, contactVeri
   };
 }
 
-export async function findEntitledBooking(
-  bookingNumber: string,
-  contactVerify: string
+export async function findEntitledBookingByNumber(
+  bookingNumber: string
 ): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
-  const booking = await findVerifiedBooking(bookingNumber, contactVerify);
-  if (!booking) {
+  const rawRow = await fetchBookingRowInternal(bookingNumber);
+  if (!rawRow) {
     return { ok: false, status: 404, error: "Unauthorized ticket verification." };
   }
+  const booking = "booking_number" in rawRow ? mapSbBooking(rawRow) : (rawRow as BookingRecord);
   if (!isBookingEntitled(booking)) {
     return {
       ok: false,
@@ -816,14 +1294,13 @@ export async function findEntitledBooking(
 
 export async function updateAthleteDrillOrPain(
   bookingNumber: string,
-  contactVerify: string,
   patch: {
     toggleDrillId?: string;
     morningPainScore?: number;
     activePainTrackId?: PainTrackId;
   }
 ) {
-  const bookingCheck = await findEntitledBooking(bookingNumber, contactVerify);
+  const bookingCheck = await findEntitledBookingByNumber(bookingNumber);
   if (!bookingCheck.ok) return bookingCheck;
   const booking = bookingCheck.booking;
 
@@ -865,7 +1342,7 @@ export async function updateAthleteDrillOrPain(
     booking.activePainTrackId = nextTrack;
   }
 
-  const refreshed = await lookupAthletePortalData(bookingNumber, contactVerify);
+  const refreshed = await getPortalDataByBookingNumber(booking.bookingNumber);
   if (!refreshed) {
     return { ok: false as const, status: 404, error: "Unauthorized ticket verification." };
   }
@@ -874,17 +1351,30 @@ export async function updateAthleteDrillOrPain(
 
 export async function addVerifiedAthleteVideo(
   bookingNumber: string,
-  contactVerify: string,
   clipTitle: string,
   videoUrlOrNote: string,
   coachId: CoachId
 ) {
-  const bookingCheck = await findEntitledBooking(bookingNumber, contactVerify);
+  const bookingCheck = await findEntitledBookingByNumber(bookingNumber);
   if (!bookingCheck.ok) return bookingCheck;
   const booking = bookingCheck.booking;
 
+  if (/^(javascript|vbscript|data):/i.test(videoUrlOrNote.trim())) {
+    return { ok: false as const, status: 400, error: "Enter a valid https video link or plain text training note." };
+  }
+
   const feedback = "Queued for technique review. Check back after coach notes update.";
   if (getSupabaseConfig()) {
+    const existingQs = new URLSearchParams({
+      select: "id",
+      booking_number: `eq.${booking.bookingNumber}`,
+      limit: String(MAX_VIDEOS_PER_BOOKING + 1),
+    });
+    const existing = await sbFetch<{ id: string }[]>(`video_submissions?${existingQs.toString()}`);
+    if (existing.length >= MAX_VIDEOS_PER_BOOKING) {
+      return { ok: false as const, status: 429, error: `Maximum ${MAX_VIDEOS_PER_BOOKING} video submissions reached for this ticket.` };
+    }
+
     await sbFetch("video_submissions", {
       method: "POST",
       body: JSON.stringify({
@@ -899,6 +1389,10 @@ export async function addVerifiedAthleteVideo(
       }),
     });
   } else {
+    const existingCount = memVideos.filter((v) => v.bookingNumber === booking.bookingNumber).length;
+    if (existingCount >= MAX_VIDEOS_PER_BOOKING) {
+      return { ok: false as const, status: 429, error: `Maximum ${MAX_VIDEOS_PER_BOOKING} video submissions reached for this ticket.` };
+    }
     memVideos.unshift({
       id: `vid-${Date.now()}`,
       bookingNumber: booking.bookingNumber,
@@ -912,7 +1406,7 @@ export async function addVerifiedAthleteVideo(
     });
   }
 
-  const refreshed = await lookupAthletePortalData(bookingNumber, contactVerify);
+  const refreshed = await getPortalDataByBookingNumber(booking.bookingNumber);
   if (!refreshed) {
     return { ok: false as const, status: 404, error: "Unauthorized ticket verification." };
   }
@@ -925,19 +1419,18 @@ export async function addJumpLogForBooking(entry: {
   standingReachCm?: number;
   coachId: CoachId;
   coachNote: string;
-  verifiedByContact?: string;
+  isPortalAthlete?: boolean;
 }): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   let target: BookingRecord | null = null;
-  if (entry.verifiedByContact !== undefined) {
-    const check = await findEntitledBooking(entry.bookingNumber, entry.verifiedByContact);
+  if (entry.isPortalAthlete) {
+    const check = await findEntitledBookingByNumber(entry.bookingNumber);
     if (!check.ok) return check;
     target = check.booking;
-  } else if (getSupabaseConfig()) {
-    const qs = new URLSearchParams({ select: "*", booking_number: `eq.${entry.bookingNumber}`, limit: "1" });
-    const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`);
-    if (rows[0]) target = mapSbBooking(rows[0]);
   } else {
-    target = memBookings.find((b) => b.bookingNumber === entry.bookingNumber) ?? null;
+    const rawRow = await fetchBookingRowInternal(entry.bookingNumber);
+    if (rawRow) {
+      target = "booking_number" in rawRow ? mapSbBooking(rawRow) : (rawRow as BookingRecord);
+    }
   }
 
   if (!target) {
@@ -946,27 +1439,38 @@ export async function addJumpLogForBooking(entry: {
 
   const reachCm = entry.standingReachCm ?? target.standingReachCm;
   const vert = Math.round(entry.verticalInches * 10) / 10;
+  const coachVerified = !entry.isPortalAthlete;
 
   if (getSupabaseConfig()) {
     const existingQs = new URLSearchParams({
       select: "id",
       booking_number: `eq.${target.bookingNumber}`,
+      limit: String(MAX_JUMP_LOGS_PER_BOOKING + 1),
     });
     const existing = await sbFetch<{ id: string }[]>(`jump_logs?${existingQs.toString()}`);
+    if (existing.length >= MAX_JUMP_LOGS_PER_BOOKING) {
+      return { ok: false, status: 429, error: `Maximum ${MAX_JUMP_LOGS_PER_BOOKING} jump log entries reached for this booking.` };
+    }
     const nextWeek = `W${existing.length + 1}`;
-    await sbFetch("jump_logs", {
-      method: "POST",
-      body: JSON.stringify({
-        booking_number: target.bookingNumber,
-        athlete_name: target.athleteName,
-        week_label: nextWeek,
-        recorded_date: formatManilaDateShort(),
-        standing_reach_cm: reachCm,
-        vertical_inches: vert,
-        coach_id: entry.coachId,
-        coach_note: entry.coachNote,
-      }),
-    });
+    const logPayload: Record<string, unknown> = {
+      booking_number: target.bookingNumber,
+      athlete_name: target.athleteName,
+      week_label: nextWeek,
+      recorded_date: formatManilaDateShort(),
+      standing_reach_cm: reachCm,
+      vertical_inches: vert,
+      coach_id: entry.coachId,
+      coach_note: entry.coachNote,
+      coach_verified: coachVerified,
+    };
+    try {
+      await sbFetch("jump_logs", { method: "POST", body: JSON.stringify(logPayload) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (!msg.includes("PGRST204")) throw err;
+      delete logPayload.coach_verified;
+      await sbFetch("jump_logs", { method: "POST", body: JSON.stringify(logPayload) });
+    }
     const patchQs = new URLSearchParams({ booking_number: `eq.${target.bookingNumber}` });
     await sbFetch(`bookings?${patchQs.toString()}`, {
       method: "PATCH",
@@ -977,6 +1481,9 @@ export async function addJumpLogForBooking(entry: {
     });
   } else {
     const existing = memJumpLogs.filter((l) => l.bookingNumber === target.bookingNumber);
+    if (existing.length >= MAX_JUMP_LOGS_PER_BOOKING) {
+      return { ok: false, status: 429, error: `Maximum ${MAX_JUMP_LOGS_PER_BOOKING} jump log entries reached for this booking.` };
+    }
     memJumpLogs.push({
       id: `jl-${Date.now()}`,
       bookingNumber: target.bookingNumber,
@@ -987,6 +1494,7 @@ export async function addJumpLogForBooking(entry: {
       verticalInches: vert,
       coachId: entry.coachId,
       coachNote: entry.coachNote,
+      coachVerified,
     });
     target.currentVerticalIn = Math.max(target.currentVerticalIn, vert);
     target.standingReachCm = reachCm;
@@ -995,7 +1503,10 @@ export async function addJumpLogForBooking(entry: {
   return { ok: true };
 }
 
-export async function getAdminSnapshot() {
+export async function getAdminSnapshot(options?: { limit?: number; offset?: number }) {
+  const safeLimit = Math.min(500, Math.max(10, Math.floor(options?.limit ?? 250)));
+  const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+
   if (getSupabaseConfig()) {
     const catalogSync = await syncCatalogProgramsToSupabase().catch(
       (err): CatalogSyncSummary => ({
@@ -1007,8 +1518,14 @@ export async function getAdminSnapshot() {
         error: err instanceof Error ? err.message : "Catalog sync failed.",
       })
     );
+    const bQs = new URLSearchParams({
+      select: "*",
+      order: "created_at.desc",
+      limit: String(safeLimit + 1),
+      offset: String(safeOffset),
+    });
     const [bRaw, lRaw, vRaw, iRaw] = await Promise.all([
-      sbFetch<SbBookingRow[]>("bookings?select=*&order=created_at.desc"),
+      sbFetch<SbBookingRow[]>(`bookings?${bQs.toString()}`),
       sbFetch<
         {
           id: string;
@@ -1020,8 +1537,9 @@ export async function getAdminSnapshot() {
           vertical_inches: number;
           coach_id: CoachId;
           coach_note: string;
+          coach_verified?: boolean | null;
         }[]
-      >("jump_logs?select=*&order=created_at.asc"),
+      >("jump_logs?select=*&order=created_at.asc&limit=500"),
       sbFetch<
         {
           id: string;
@@ -1034,12 +1552,16 @@ export async function getAdminSnapshot() {
           status: "REVIEWED" | "PENDING_REVIEW";
           submitted_at: string;
         }[]
-      >("video_submissions?select=*&order=created_at.desc"),
+      >("video_submissions?select=*&order=created_at.desc&limit=250"),
       sbFetch<
         {
           id: string;
           name: string;
           age: string;
+          guardian_consent?: boolean;
+          guardian_name?: string;
+          guardian_phone?: string;
+          consent_accepted_at?: string | null;
           phone: string;
           email: string;
           source_channel: SourceChannelId;
@@ -1049,13 +1571,17 @@ export async function getAdminSnapshot() {
           resolved: boolean;
           created_at: string;
         }[]
-      >("inquiries?select=*&order=created_at.desc"),
+      >("inquiries?select=*&order=created_at.desc&limit=250"),
     ]);
+
+    const hasMoreBookings = bRaw.length > safeLimit;
+    const trimmedBookings = hasMoreBookings ? bRaw.slice(0, safeLimit) : bRaw;
 
     return {
       storageMode: "supabase" as const,
       catalogSync,
-      bookings: bRaw.map(mapSbBooking),
+      hasMoreBookings,
+      bookings: trimmedBookings.map(mapSbBooking),
       jumpLogs: lRaw.map((l) => ({
         id: l.id,
         bookingNumber: l.booking_number,
@@ -1066,6 +1592,7 @@ export async function getAdminSnapshot() {
         verticalInches: Number(l.vertical_inches),
         coachId: l.coach_id,
         coachNote: l.coach_note,
+        coachVerified: Boolean(l.coach_verified),
       })),
       videoSubmissions: vRaw.map((v) => ({
         id: v.id,
@@ -1082,6 +1609,10 @@ export async function getAdminSnapshot() {
         id: i.id,
         name: i.name,
         age: i.age,
+        guardianConsent: Boolean(i.guardian_consent),
+        guardianName: i.guardian_name || "",
+        guardianPhone: i.guardian_phone || "",
+        consentAcceptedAt: i.consent_accepted_at ?? null,
         phone: i.phone,
         email: i.email,
         sourceChannel: i.source_channel,
@@ -1094,6 +1625,7 @@ export async function getAdminSnapshot() {
     };
   }
 
+  const sliced = memBookings.slice(safeOffset, safeOffset + safeLimit);
   return {
     storageMode: "local_memory" as const,
     catalogSync: {
@@ -1103,36 +1635,57 @@ export async function getAdminSnapshot() {
       deactivatedIds: [],
       lastSyncedAt: null,
     },
-    bookings: [...memBookings],
+    hasMoreBookings: memBookings.length > safeOffset + safeLimit,
+    bookings: sliced,
     jumpLogs: [...memJumpLogs],
     videoSubmissions: [...memVideos],
     inquiries: [...memInquiries],
   };
 }
 
-export async function adminUpdateBookingStatus(id: string, status: BookingRecordStatus) {
+export async function adminUpdateBookingStatus(
+  id: string,
+  status: BookingRecordStatus
+): Promise<{ updated: boolean; booking?: BookingRecord; transitionedToPaid?: boolean }> {
   if (getSupabaseConfig()) {
+    const checkQs = new URLSearchParams({ select: "id,status", id: `eq.${id}`, limit: "1" });
+    const existing = await sbFetch<{ id: string; status: BookingRecordStatus }[]>(`bookings?${checkQs.toString()}`);
+    if (!existing[0]) return { updated: false };
+    const wasPaid = existing[0].status === "PAID_CONFIRMED" || existing[0].status === "CHECKED_IN";
+
     const qs = new URLSearchParams({ id: `eq.${id}` });
-    await sbFetch(`bookings?${qs.toString()}`, {
+    const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`, {
       method: "PATCH",
+      headers: { Prefer: "return=representation" },
       body: JSON.stringify({ status }),
     });
-    return true;
+    if (!rows[0]) return { updated: false };
+    return {
+      updated: true,
+      booking: mapSbBooking(rows[0]),
+      transitionedToPaid: !wasPaid && status === "PAID_CONFIRMED",
+    };
   }
   const found = memBookings.find((b) => b.id === id);
-  if (!found) return false;
+  if (!found) return { updated: false };
+  const wasPaid = found.status === "PAID_CONFIRMED" || found.status === "CHECKED_IN";
   found.status = status;
-  return true;
+  return {
+    updated: true,
+    booking: found,
+    transitionedToPaid: !wasPaid && status === "PAID_CONFIRMED",
+  };
 }
 
 export async function adminToggleInquiryResolved(id: string, resolved: boolean) {
   if (getSupabaseConfig()) {
     const qs = new URLSearchParams({ id: `eq.${id}` });
-    await sbFetch(`inquiries?${qs.toString()}`, {
+    const rows = await sbFetch<{ id: string }[]>(`inquiries?${qs.toString()}`, {
       method: "PATCH",
+      headers: { Prefer: "return=representation" },
       body: JSON.stringify({ resolved }),
     });
-    return true;
+    return rows.length > 0;
   }
   const found = memInquiries.find((i) => i.id === id);
   if (!found) return false;
@@ -1143,11 +1696,12 @@ export async function adminToggleInquiryResolved(id: string, resolved: boolean) 
 export async function adminReviewVideo(id: string, coachFeedback: string) {
   if (getSupabaseConfig()) {
     const qs = new URLSearchParams({ id: `eq.${id}` });
-    await sbFetch(`video_submissions?${qs.toString()}`, {
+    const rows = await sbFetch<{ id: string }[]>(`video_submissions?${qs.toString()}`, {
       method: "PATCH",
+      headers: { Prefer: "return=representation" },
       body: JSON.stringify({ coach_feedback: coachFeedback, status: "REVIEWED" }),
     });
-    return true;
+    return rows.length > 0;
   }
   const found = memVideos.find((v) => v.id === id);
   if (!found) return false;
@@ -1217,8 +1771,17 @@ export async function markBookingPaidFromGateway(input: {
     return { ok: false, status: 404, error: "Matching booking was not found." };
   }
 
+  if (found.paymongoCheckoutId && input.checkoutSessionId && found.paymongoCheckoutId !== input.checkoutSessionId) {
+    return { ok: false, status: 409, error: "Checkout session ID mismatch." };
+  }
+
+  // Fail closed when gateway did not report a concrete settled payment amount
+  if (input.paidAmountCentavos === null || !Number.isFinite(input.paidAmountCentavos)) {
+    return { ok: false, status: 400, error: "Missing verified settled payment amount from gateway." };
+  }
+
   const expectedCentavos = Math.round(found.totalAmountPhp * 100);
-  if (input.paidAmountCentavos !== null && input.paidAmountCentavos < expectedCentavos) {
+  if (input.paidAmountCentavos < expectedCentavos) {
     return { ok: false, status: 400, error: "Paid amount is lower than the booking total." };
   }
 
@@ -1226,11 +1789,20 @@ export async function markBookingPaidFromGateway(input: {
     return { ok: true, booking: found, alreadyPaid: true };
   }
 
+  // Prevent late payments on expired/cancelled bookings from silently double-booking rebooked slots
+  if (found.status !== "PENDING_PAYMENT") {
+    return {
+      ok: false,
+      status: 409,
+      error: "Booking hold expired or cancelled before gateway settlement. Review manually for slot availability or refund.",
+    };
+  }
+
   const paidAtIso = new Date().toISOString();
   const nextRef = input.paymentId || found.paymentReference || input.checkoutSessionId || "PAYMONGO_PAID";
 
   if (getSupabaseConfig()) {
-    const qs = new URLSearchParams({ id: `eq.${found.id}` });
+    const qs = new URLSearchParams({ id: `eq.${found.id}`, status: "eq.PENDING_PAYMENT" });
     const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`, {
       method: "PATCH",
       headers: { Prefer: "return=representation" },
@@ -1243,19 +1815,16 @@ export async function markBookingPaidFromGateway(input: {
         paid_at: paidAtIso,
       }),
     });
+    if (!rows[0]) {
+      return {
+        ok: false,
+        status: 409,
+        error: "Booking status changed concurrently before gateway settlement.",
+      };
+    }
     return {
       ok: true,
-      booking: rows[0]
-        ? mapSbBooking(rows[0])
-        : {
-            ...found,
-            status: "PAID_CONFIRMED",
-            paymentReference: nextRef,
-            paymongoCheckoutId: input.checkoutSessionId ?? found.paymongoCheckoutId ?? null,
-            paymongoPaymentId: input.paymentId ?? found.paymongoPaymentId ?? null,
-            webhookEventId: input.eventId ?? found.webhookEventId ?? null,
-            paidAt: paidAtIso,
-          },
+      booking: mapSbBooking(rows[0]),
       alreadyPaid: false,
     };
   }

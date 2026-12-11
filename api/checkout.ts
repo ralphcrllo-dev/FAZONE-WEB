@@ -1,4 +1,11 @@
-import { getClientIp, readJsonBody, sendJson, type ApiRequest, type ApiResponse } from "./_lib/http.js";
+import {
+  getClientIp,
+  readJsonBody,
+  sendJson,
+  verifySameOriginRequest,
+  type ApiRequest,
+  type ApiResponse,
+} from "./_lib/http.js";
 import {
   createPaymongoV2CheckoutSession,
   getPaymentGatewayConfig,
@@ -13,22 +20,58 @@ import {
 import {
   attachPaymongoCheckout,
   createBookingRecord,
+  isBookingEntitled,
   markBookingExpiredOrCancelled,
+  type BookingRecord,
 } from "./_lib/store.js";
 
-function resolveAppBaseUrl(req: ApiRequest): string {
+function toBookingPassSummary(booking: BookingRecord, checkoutSessionId: string) {
+  return {
+    bookingNumber: booking.bookingNumber,
+    programId: booking.programId,
+    programName: booking.programName,
+    date: booking.date,
+    time: booking.time,
+    coachId: booking.coachId,
+    paymentMethod: booking.paymentMethod,
+    paymentReference: booking.paymentReference,
+    totalAmountPhp: booking.totalAmountPhp,
+    status: booking.status,
+    athleteName: booking.athleteName,
+    age: booking.age,
+    sport: booking.sport,
+    takeoffStyle: booking.takeoffStyle,
+    sourceChannel: booking.sourceChannel,
+    socialHandle: booking.socialHandle,
+    paymongoCheckoutId: checkoutSessionId,
+    portalEntitled: isBookingEntitled(booking),
+  };
+}
+
+function resolveAppBaseUrl(req: ApiRequest): { ok: true; url: string } | { ok: false; error: string } {
   const configured = process.env.APP_BASE_URL?.trim().replace(/\/+$/, "");
-  if (configured && /^https?:\/\/[^/]+$/i.test(configured)) {
-    return configured;
+  if (configured) {
+    if (!/^https?:\/\/[^/]+$/i.test(configured)) {
+      return { ok: false, error: "APP_BASE_URL is invalid." };
+    }
+    if (process.env.VERCEL === "1" && !configured.startsWith("https://")) {
+      return { ok: false, error: "APP_BASE_URL must use https:// in production." };
+    }
+    return { ok: true, url: configured };
   }
 
   const rawHost = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
-  const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(rawHost) ? rawHost : "localhost:8443";
-  const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(safeHost);
-  const protoHeader = req.headers["x-forwarded-proto"];
-  const rawProto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
-  const proto = isLocal ? "http" : rawProto === "http" ? "http" : "https";
-  return `${proto}://${safeHost}`;
+  const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawHost);
+  if (isLocal) {
+    return { ok: true, url: `http://${rawHost}` };
+  }
+  if (/^[a-zA-Z0-9-]+\.vercel\.app$/i.test(rawHost)) {
+    return { ok: true, url: `https://${rawHost}` };
+  }
+  return {
+    ok: false,
+    error: "APP_BASE_URL must be configured before starting PayMongo checkout.",
+  };
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -36,11 +79,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return sendJson(res, 405, { error: "Method not allowed." });
   }
 
+  const originCheck = verifySameOriginRequest(req);
+  if (!originCheck.ok) {
+    return sendJson(res, 403, { error: originCheck.error });
+  }
+
   const gw = getPaymentGatewayConfig();
   if (gw.activeMode !== "paymongo") {
     return sendJson(res, 503, {
-      error: "PayMongo online checkout is not active. Switch to Manual QR Ph or Cash Hold.",
+      error: "PayMongo online checkout is inactive. Use QR Ph, GCash, Maya, or Bank Transfer.",
     });
+  }
+
+  const baseUrlRes = resolveAppBaseUrl(req);
+  if (!baseUrlRes.ok) {
+    return sendJson(res, 500, { error: baseUrlRes.error });
   }
 
   const ip = getClientIp(req);
@@ -59,15 +112,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return sendJson(res, 403, { error: botCheck.error });
   }
 
-  const validated = validateBookingBody(parsed.data, { skipPaymentReference: true });
+  const validated = validateBookingBody(parsed.data, { skipPaymentReference: true, allowCard: true });
   if (!validated.ok) {
     return sendJson(res, 400, { error: validated.error });
-  }
-
-  if (validated.value.method === "cash") {
-    return sendJson(res, 400, {
-      error: "Cash Hold uses /api/bookings directly and does not create a PayMongo checkout.",
-    });
   }
 
   let createdBookingNumber: string | null = null;
@@ -81,7 +128,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     createdBookingNumber = booking.bookingNumber;
 
     const ticketToken = createTicketViewToken(booking.bookingNumber);
-    const baseUrl = resolveAppBaseUrl(req);
+    const baseUrl = baseUrlRes.url;
     const successUrl = `${baseUrl}/#/success?booking=${encodeURIComponent(
       booking.bookingNumber
     )}&gateway=paymongo${ticketToken ? `&token=${encodeURIComponent(ticketToken)}` : ""}`;
@@ -113,7 +160,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     await attachPaymongoCheckout(booking.bookingNumber, session.checkoutSessionId);
 
     return sendJson(res, 201, {
-      booking: { ...booking, paymongoCheckoutId: session.checkoutSessionId },
+      booking: toBookingPassSummary(booking, session.checkoutSessionId),
       ticketToken,
       checkoutSessionId: session.checkoutSessionId,
       checkoutUrl: session.checkoutUrl,

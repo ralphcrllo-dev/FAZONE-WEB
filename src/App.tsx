@@ -536,13 +536,19 @@ export default function App() {
     };
 
     if (matched?.mode === "DIGITAL_PROGRAM") {
+      const manilaTodayIso = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Manila",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
       setBooking({
         ...baseState,
         bookingNumber: null,
         programId: matched.id,
-        date: new Date().toISOString().slice(0, 10),
+        date: manilaTodayIso,
         time: "Instant Portal Unlock",
-        method: baseState.method === "cash" ? "qrph" : baseState.method,
+        method: "qrph",
         athlete: nextAthlete,
       });
       setStep(3);
@@ -822,7 +828,7 @@ export default function App() {
       {legalOpen && (
         <div className="menu-sheet" role="dialog" aria-modal="true" aria-label="Privacy and Terms">
           <div className="menu-top">
-            <strong>FA Zone · Privacy &amp; Training Policy</strong>
+            <strong>FA Zone · Privacy, Waiver &amp; Training Policy</strong>
             <button
               type="button"
               className="app-menu-btn app-menu-btn--show"
@@ -832,16 +838,22 @@ export default function App() {
               <Icon name="close" size={24} />
             </button>
           </div>
-          <div style={{ maxWidth: "42rem", margin: "2rem auto", display: "grid", gap: "1rem", color: "var(--fa-text-secondary)", lineHeight: 1.6 }}>
-            <h2 style={{ color: "var(--fa-white)", margin: 0 }}>Philippine Data Privacy (RA 10173) &amp; Policy</h2>
-            <p>
-              FA Zone collects athlete names, contact details, ages, physical measurements, and training notes solely to deliver coaching, manage North Caloocan court scheduling, and verify transfers. We never sell client details or show private bookings publicly.
+          <div style={{ maxWidth: "44rem", margin: "2rem auto", display: "grid", gap: "0.95rem", color: "var(--fa-text-secondary)", lineHeight: 1.6 }}>
+            <h2 style={{ color: "var(--fa-white)", margin: 0 }}>Philippine Data Privacy (RA 10173), Waiver &amp; Terms</h2>
+            <p style={{ margin: 0 }}>
+              <strong>Personal &amp; Sensitive Data Collection:</strong> FA Zone collects athlete names, contact details, age, guardian identity (when under 18), anthropometric metrics, and morning tendon soreness scores solely under your consent to run coaching assessments, manage North Caloocan court scheduling, and sync your 8-Week Athlete Portal.
             </p>
-            <p>
-              <strong>Minor Athletes (Under 18):</strong> Booking a session requires parent or legal guardian consent in the athlete intake form.
+            <p style={{ margin: 0 }}>
+              <strong>Processors, Retention &amp; Your Rights:</strong> Website APIs and records run on Vercel and Supabase PostgreSQL, with bot protection via Cloudflare Turnstile (when active) and transactional emails via TLS SMTP or Resend. Unpaid checkout holds expire automatically after 25 minutes. Contact{BUSINESS.email ? ` ${BUSINESS.email}` : ""}{BUSINESS.phone ? ` / ${BUSINESS.phone}` : ""} via our official Messenger page to access, correct, or erase your records.
             </p>
-            <p>
-              <strong>30-Day Guarantee &amp; Rescheduling:</strong> Complete your scheduled sessions and weekly jump logs. If tendon pain does not drop in 7 days or logged vertical height stalls by Week 4, FA Zone extends Athlete Portal access and adds a 1-on-1 mechanics audit at no fee. In-person court slots reschedule without fee with 4 hours notice on Messenger.
+            <p style={{ margin: 0 }}>
+              <strong>All-Ages Participation (Ages 4-99):</strong> All ages are welcome. Athletes under 18 require parent or legal guardian consent, full name, and mobile contact on both bookings and contact inquiries.
+            </p>
+            <p style={{ margin: 0 }}>
+              <strong>Physical Assumption-of-Risk &amp; Non-Medical Disclaimer:</strong> Jump and strength training carry normal exercise exertion risks. Tendon pain scales and rehab stages support load management and do not replace medical diagnosis or physiotherapy; consult a licensed physician for acute injury or persistent pain.
+            </p>
+            <p style={{ margin: 0 }}>
+              <strong>100% Online Transfers &amp; Guarantee:</strong> Bookings settle online via QR Ph, GCash, Maya, or InstaPay/PESONet bank transfers at 0% extra fee (cash holds are inactive). Complete scheduled sessions and weekly jump logs for guarantee eligibility; message at least 4 hours ahead on Messenger to reschedule court slots.
             </p>
           </div>
         </div>
@@ -852,7 +864,18 @@ export default function App() {
         {route === "book" && <Booking booking={booking} update={update} step={step} setStep={setStep} go={go} />}
         {route === "payment" && <Payment booking={booking} update={update} setStep={setStep} go={go} />}
         {route === "success" && <Success booking={booking} go={go} />}
-        {route === "dashboard" && <Dashboard booking={booking} go={go} />}
+        {route === "dashboard" && (
+          <Dashboard
+            booking={booking}
+            go={go}
+            onPortalSignOut={() =>
+              setBooking((prev) => ({
+                ...prev,
+                bookingNumber: null,
+              }))
+            }
+          />
+        )}
         {route === "directory" && <Directory go={go} />}
         {route === "contact" && <Contact go={go} />}
         {route === "admin" && <Admin go={go} book={book} />}
