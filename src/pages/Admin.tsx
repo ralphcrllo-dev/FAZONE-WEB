@@ -29,36 +29,28 @@ interface DeepLinkItem {
 
 const DEEP_LINKS: DeepLinkItem[] = [
   {
-    id: "dl-messenger",
-    label: "Facebook Messenger intake link",
-    hashLink: "#/enroll?src=messenger",
-    channelNote: "Tags checkout source as Messenger DM.",
-    autoReplyScript:
-      "Unlock the FA Zone Jump Performance System (Beginner, Intermediate & Advanced + Offline App): #/enroll?src=messenger",
-  },
-  {
     id: "dl-ig",
     label: "Instagram bio & story link",
     hashLink: "#/enroll?src=ig",
-    channelNote: "Tags checkout source as Instagram DM or bio link.",
+    channelNote: "Tags checkout source as Instagram.",
     autoReplyScript:
       "Train your vertical with Coach Flight, Ralph & Chen on our dual online/offline app: #/enroll?src=ig",
+  },
+  {
+    id: "dl-fb",
+    label: "Facebook intake link",
+    hashLink: "#/enroll?src=fb",
+    channelNote: "Tags checkout source as Facebook.",
+    autoReplyScript:
+      "Unlock the FA Zone Jump Performance System (Beginner, Intermediate & Advanced + Offline App): #/enroll?src=fb",
   },
   {
     id: "dl-tiktok",
     label: "TikTok bio link",
     hashLink: "#/enroll?src=tiktok",
-    channelNote: "Tags checkout source as TikTok bio link.",
+    channelNote: "Tags checkout source as TikTok.",
     autoReplyScript:
       "Get our 3-Tier Jump System, Camera Jump & RSI Analyzer & Recovery Plan: #/enroll?src=tiktok",
-  },
-  {
-    id: "dl-walkin",
-    label: "Front desk walk-in QR standee",
-    hashLink: "#/enroll?src=walkin",
-    channelNote: "Used on the Thunderbird North Caloocan standee.",
-    autoReplyScript:
-      "Scan to create your FA Zone athlete account and unlock the training app: #/enroll?src=walkin",
   },
 ];
 

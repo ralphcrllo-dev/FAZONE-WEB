@@ -55,7 +55,7 @@ export default function Contact({
     privacyConsent: false,
     phone: "",
     email: "",
-    sourceChannel: "messenger",
+    sourceChannel: "instagram",
     socialHandle: "",
     interest: DEFAULT_INTEREST,
     message: "",

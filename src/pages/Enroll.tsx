@@ -61,15 +61,11 @@ export default function Enroll({
     if (params.src) {
       const s = params.src.toLowerCase();
       const mapped: SourceChannelId =
-        s === "messenger"
-          ? "messenger"
-          : s === "ig" || s === "instagram"
-            ? "instagram"
-            : s === "tiktok"
-              ? "tiktok"
-              : s === "walkin"
-                ? "walkin"
-                : "web";
+        s === "fb" || s === "facebook" || s === "messenger"
+          ? "facebook"
+          : s === "tt" || s === "tiktok"
+            ? "tiktok"
+            : "instagram";
       patch.athlete = {
         ...(patch.athlete ?? booking.athlete),
         sourceChannel: mapped,

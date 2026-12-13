@@ -102,25 +102,20 @@ export interface SourceChannel {
 }
 
 export const SOURCE_CHANNELS: SourceChannel[] = [
-  { id: "messenger", label: "Facebook Messenger DM", shortLabel: "Messenger", deepLinkParam: "messenger" },
-  { id: "instagram", label: "Instagram DM / Bio Link", shortLabel: "Instagram", deepLinkParam: "ig" },
-  { id: "tiktok", label: "TikTok Bio / Video Link", shortLabel: "TikTok", deepLinkParam: "tiktok" },
-  { id: "facebook", label: "FA Zone Facebook Page", shortLabel: "Facebook", deepLinkParam: "fb" },
-  { id: "walkin", label: "Gym Front Desk Walk-In QR", shortLabel: "Walk-In", deepLinkParam: "walkin" },
-  { id: "web", label: "Direct Website Visit", shortLabel: "Direct Web", deepLinkParam: "web" },
+  { id: "instagram", label: "Instagram", shortLabel: "Instagram", deepLinkParam: "ig" },
+  { id: "facebook", label: "Facebook", shortLabel: "Facebook", deepLinkParam: "fb" },
+  { id: "tiktok", label: "TikTok", shortLabel: "TikTok", deepLinkParam: "tiktok" },
 ];
 
-export const DEFAULT_SOURCE_CHANNEL: SourceChannel = SOURCE_CHANNELS[5]!;
+export const DEFAULT_SOURCE_CHANNEL: SourceChannel = SOURCE_CHANNELS[0]!;
 
 export const normalizeSourceChannel = (raw?: string | null): SourceChannelId => {
-  if (!raw) return "web";
+  if (!raw) return "instagram";
   const s = raw.toLowerCase();
-  if (s === "messenger" || s === "m" || s === "msg") return "messenger";
   if (s === "ig" || s === "instagram") return "instagram";
+  if (s === "fb" || s === "facebook" || s === "messenger" || s === "m" || s === "msg") return "facebook";
   if (s === "tt" || s === "tiktok") return "tiktok";
-  if (s === "fb" || s === "facebook") return "facebook";
-  if (s === "walkin" || s === "qr" || s === "gym") return "walkin";
-  return "web";
+  return "instagram";
 };
 
 export interface PayMethod {
@@ -258,7 +253,7 @@ export const EMPTY_ATHLETE: AthleteInfo = {
   currentVertical: "",
   rimStatus: "Below backboard / net",
   takeoffStyle: "Two-Foot Jumper",
-  sourceChannel: "web",
+  sourceChannel: "instagram",
   socialHandle: "",
   coachId: "flight",
   injuryNotes: "",
