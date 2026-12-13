@@ -3292,7 +3292,16 @@ dialog.fa-dialog::backdrop {
 .ja-hud-row--3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.35rem;
+  gap: 0.32rem;
+}
+
+.ja-hud-row--3 .ja-hud-tile {
+  padding: 0.36rem 0.44rem;
+}
+
+.ja-hud-row--3 .ja-hud-tile span {
+  font-size: 0.52rem;
+  letter-spacing: 0.02em;
 }
 
 .ja-hud-tile {
