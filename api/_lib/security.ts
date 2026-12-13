@@ -607,10 +607,11 @@ export function validateBookingBody(
   }
 
   const isCourtRental = program.mode === "COURT_RENTAL";
+  const isDigitalProgram = program.mode === "DIGITAL_PROGRAM";
 
   let sport = cleanText(body.sport, 80);
-  if (isCourtRental) {
-    sport = sport || program.name;
+  if (isCourtRental || isDigitalProgram) {
+    sport = sport || (isCourtRental ? program.name : "Jump Performance Athlete");
   } else if (sport.length < 3) {
     return { ok: false, error: "Select a primary sport and position." };
   }

@@ -249,7 +249,7 @@ export const EMPTY_ATHLETE: AthleteInfo = {
   guardianName: "",
   guardianPhone: "",
   privacyConsent: false,
-  sport: "Basketball (Guard / Wing)",
+  sport: "Jump Performance Athlete",
   phone: "",
   email: "",
   height: "",

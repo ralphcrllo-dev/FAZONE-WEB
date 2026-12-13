@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { MAX_ATHLETE_AGE, MIN_ATHLETE_AGE } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
-import { COACHES, type CoachId } from "../config";
 import {
   type BookingState,
   DIGITAL_SLOT_LABEL,
@@ -9,7 +8,6 @@ import {
   peso,
   type SourceChannelId,
   SOURCE_CHANNELS,
-  SPORTS,
   toIn,
 } from "../data";
 import { getManilaDateKey } from "../db/fazoneDb";
@@ -257,7 +255,7 @@ export default function Enroll({
 
             <div className="field-row">
               <div className="field">
-                <label htmlFor="enr-email">Account Email (Used to Unlock Your App)</label>
+                <label htmlFor="enr-email">Account Email (App Login)</label>
                 <input
                   id="enr-email"
                   type="email"
@@ -307,6 +305,9 @@ export default function Enroll({
                   required
                 />
               </div>
+            </div>
+
+            <div className="field-row">
               <div className="field">
                 <label htmlFor="enr-vert">Current Vertical cm (optional)</label>
                 <input
@@ -321,25 +322,6 @@ export default function Enroll({
                     setAth("currentVertical", cmVal > 0 ? String(toIn(cmVal)) : "");
                   }}
                 />
-              </div>
-            </div>
-
-            <div className="field-row">
-              <div className="field">
-                <label htmlFor="enr-sport">Primary Sport</label>
-                <select id="enr-sport" value={a.sport} onChange={(e) => setAth("sport", e.target.value)}>
-                  {SPORTS.map((s) => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="enr-coach">Lead Reviewer Coach</label>
-                <select id="enr-coach" value={a.coachId} onChange={(e) => setAth("coachId", e.target.value as CoachId)}>
-                  {COACHES.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
               </div>
               <div className="field">
                 <label htmlFor="enr-src">How You Found FA Zone</label>
