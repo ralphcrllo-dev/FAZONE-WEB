@@ -1,3 +1,4 @@
+import { getFlagshipProgram } from "../shared/catalog.js";
 import { getEmailDeliveryConfig } from "./_lib/email.js";
 import { sendJson, type ApiRequest, type ApiResponse } from "./_lib/http.js";
 import { getPaymentGatewayConfig } from "./_lib/paymongo.js";
@@ -9,11 +10,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
   const pg = getPaymentGatewayConfig();
   const email = getEmailDeliveryConfig();
+  const flagship = getFlagshipProgram();
   return sendJson(res, 200, {
     ok: true,
     turnstileEnabled: isTurnstileRequired(),
     paymentMode: pg.activeMode,
     emailConfigured: email.configured,
     portalAuthMode: email.canDeliverToCustomers ? "otp" : "credentials",
+    programId: flagship.id,
+    programPricePhp: flagship.pricePhp,
   });
 }

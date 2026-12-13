@@ -16,9 +16,38 @@ create table if not exists public.programs (
   is_active boolean not null default true
 );
 
+create table if not exists public.athlete_accounts (
+  id uuid primary key default gen_random_uuid(),
+  email text not null unique,
+  password_hash text not null,
+  full_name text not null,
+  age integer not null check (age between 4 and 99),
+  phone text not null default '',
+  guardian_consent boolean not null default false,
+  guardian_name text not null default '',
+  guardian_phone text not null default '',
+  consent_accepted_at timestamptz,
+  has_paid_access boolean not null default false,
+  paid_program_id text,
+  paid_at timestamptz,
+  reset_otp_hash text,
+  reset_otp_expires_at timestamptz,
+  reset_otp_attempts integer not null default 0,
+  reset_otp_locked_until timestamptz,
+  reset_otp_sent_at timestamptz,
+  training_state jsonb not null default '{}'::jsonb,
+  recovery_state jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create unique index if not exists idx_athlete_accounts_email_lower
+  on public.athlete_accounts (lower(btrim(email)));
+
 create table if not exists public.bookings (
   id uuid primary key default gen_random_uuid(),
   booking_number text not null unique,
+  account_id uuid references public.athlete_accounts(id) on delete set null,
   payment_reference text not null default '',
   program_id text not null references public.programs(id),
   program_name text not null,
@@ -34,7 +63,7 @@ create table if not exists public.bookings (
   phone text not null,
   email text not null,
   height_cm numeric(5,1) not null default 0 check (height_cm = 0 or height_cm between 100 and 240),
-  weight_kg numeric(5,1) not null default 0 check (weight_kg = 0 or weight_kg between 25 and 200),
+  weight_kg numeric(5,1) not null default 0 check (weight_kg = 0 or weight_kg between 15 and 200),
   standing_reach_cm numeric(5,1) not null default 0 check (standing_reach_cm = 0 or standing_reach_cm between 120 and 320),
   baseline_vertical_in numeric(4,1) not null default 0,
   current_vertical_in numeric(4,1) not null default 0,
@@ -66,6 +95,10 @@ create table if not exists public.bookings (
   portal_otp_sent_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+create index if not exists idx_bookings_account_id
+  on public.bookings (account_id)
+  where account_id is not null;
 
 create index if not exists idx_bookings_slot_lookup
   on public.bookings (program_id, slot_date, slot_time)
@@ -200,7 +233,7 @@ begin
 
   begin
     insert into public.bookings (
-      booking_number, payment_reference, program_id, program_name, slot_date, slot_time,
+      booking_number, account_id, payment_reference, program_id, program_name, slot_date, slot_time,
       athlete_name, age, guardian_consent, guardian_name, guardian_phone, consent_accepted_at,
       sport, phone, email, height_cm, weight_kg, standing_reach_cm,
       baseline_vertical_in, current_vertical_in, rim_status, takeoff_style, injury_notes,
@@ -210,6 +243,7 @@ begin
     )
     values (
       p_payload->>'booking_number',
+      nullif(p_payload->>'account_id', '')::uuid,
       coalesce(p_payload->>'payment_reference', ''),
       v_program_id,
       p_payload->>'program_name',
@@ -278,13 +312,7 @@ $$;
 -- Seed FA Zone Programs & Court Rentals
 insert into public.programs (id, name, mode, price_centavos, duration_label, max_capacity, included_gym_credits, lead_coach, is_active)
 values
-  ('assessment', 'Vertical Jump & Reach Assessment', 'FACILITY_SESSION', 50000, '60 min', 2, 1, 'flight', true),
-  ('training', 'First-Dunk & Rim Attack Clinic', 'FACILITY_SESSION', 120000, '90 min', 2, 1, 'ralph', true),
-  ('private', '1-on-1 Private Flight Coaching', 'FACILITY_SESSION', 200000, '60 min', 1, 1, 'chen', true),
-  ('digital', '8-Week Built-In Digital Jump Program', 'DIGITAL_PROGRAM', 149900, '8 Weeks Self-Paced', 99, 0, 'ralph', true),
-  ('hybrid', '8-Week Hybrid Flight Pass', 'HYBRID_PASS', 349900, '8 Weeks + 4 Gym Sessions', 2, 4, 'flight', true),
-  ('pickleball', 'Pickleball Court Rental', 'COURT_RENTAL', 30000, '60 min · 5–10 Players', 1, 0, 'flight', true),
-  ('halfcourt', 'Basketball Half-Court Rental', 'COURT_RENTAL', 30000, '60 min · Up to 8 Players (₱50/head walk-in)', 1, 0, 'ralph', true)
+  ('jump-foundation', 'FA Zone Jump Performance System', 'DIGITAL_PROGRAM', 49900, 'Beginner, Intermediate & Advanced (4 Wks/Tier)', 999, 0, 'flight', true)
 on conflict (id) do update set
   name = excluded.name,
   mode = excluded.mode,
@@ -297,6 +325,7 @@ on conflict (id) do update set
 
 -- STRICT SECURITY: Enable RLS on ALL tables with ZERO public/anon access to private rows.
 -- Vercel /api/* endpoints authenticate with SUPABASE_SERVICE_ROLE_KEY on the server only.
+alter table public.athlete_accounts enable row level security;
 alter table public.programs enable row level security;
 alter table public.bookings enable row level security;
 alter table public.jump_logs enable row level security;
@@ -310,6 +339,7 @@ create policy "Public can read active programs"
   using (is_active = true);
 
 -- Explicitly revoke direct anon access to private PII tables & booking RPC
+revoke all on public.athlete_accounts from public, anon, authenticated;
 revoke all on public.bookings from anon, authenticated;
 revoke all on public.jump_logs from anon, authenticated;
 revoke all on public.video_submissions from anon, authenticated;

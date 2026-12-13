@@ -2,34 +2,29 @@
 // Zero browser/Node globals so pricing and capacities cannot drift.
 
 export type CoachId = "flight" | "ralph" | "chen";
-export type ProgramId =
-  | "assessment"
-  | "training"
-  | "private"
-  | "digital"
-  | "hybrid"
-  | "pickleball"
-  | "halfcourt";
+export type ProgramId = "jump-foundation";
 export type ProgramMode = "FACILITY_SESSION" | "DIGITAL_PROGRAM" | "HYBRID_PASS" | "COURT_RENTAL";
 export type PayMethodId = "qrph" | "dob" | "maya" | "gcash" | "card" | "cash";
 export type SourceChannelId = "messenger" | "instagram" | "tiktok" | "facebook" | "walkin" | "web";
 export type PainTrackId = "healthy" | "patellar" | "achilles";
 
+export type AthleteTier = "beginner" | "intermediate" | "advanced";
+export type EquipmentTrack = "court_bodyweight" | "home_dumbbell" | "full_gym";
+export type JumpProtocol = "cmj" | "approach_2ft" | "approach_1ft" | "drop_rsi";
+
 export const VALID_COACH_IDS: readonly CoachId[] = ["flight", "ralph", "chen"] as const;
-export const VALID_PROGRAM_IDS: readonly ProgramId[] = [
-  "assessment",
-  "training",
-  "private",
-  "digital",
-  "hybrid",
-  "pickleball",
-  "halfcourt",
-] as const;
+export const VALID_PROGRAM_IDS: readonly ProgramId[] = ["jump-foundation"] as const;
+export const FLAGSHIP_PROGRAM_ID: ProgramId = "jump-foundation";
+
 // VALID_PAY_METHODS includes historical DB values for schema parity; active checkout uses ONLINE_MANUAL_PAY_METHODS
 export const VALID_PAY_METHODS: readonly PayMethodId[] = ["qrph", "dob", "maya", "gcash", "card", "cash"] as const;
 export const ONLINE_MANUAL_PAY_METHODS: readonly PayMethodId[] = ["qrph", "gcash", "maya", "dob"] as const;
 export const VALID_SOURCE_CHANNELS: readonly SourceChannelId[] = ["messenger", "instagram", "tiktok", "facebook", "walkin", "web"] as const;
 export const VALID_PAIN_TRACKS: readonly PainTrackId[] = ["healthy", "patellar", "achilles"] as const;
+
+export const VALID_ATHLETE_TIERS: readonly AthleteTier[] = ["beginner", "intermediate", "advanced"] as const;
+export const VALID_EQUIPMENT_TRACKS: readonly EquipmentTrack[] = ["court_bodyweight", "home_dumbbell", "full_gym"] as const;
+export const VALID_JUMP_PROTOCOLS: readonly JumpProtocol[] = ["cmj", "approach_2ft", "approach_1ft", "drop_rsi"] as const;
 
 export const MIN_ATHLETE_AGE = 4;
 export const MAX_ATHLETE_AGE = 99;
@@ -38,7 +33,6 @@ export const MAX_UNPAID_ACTIVE_HOLDS = 2;
 export const CASH_HOLD_ENABLED = false;
 export const BOOKING_CODE_REGEX = /^FAZ-\d{6}-[A-Z0-9]{4,12}$/;
 
-// 1-hour court schedule blocks (8:00 AM - 8:00 PM Mon-Sat) prevent Coaching vs. Rental overlaps cleanly
 export const TIME_SLOTS = [
   "8:00 AM",
   "9:00 AM",
@@ -53,7 +47,7 @@ export const TIME_SLOTS = [
   "6:00 PM",
   "7:00 PM",
 ] as const;
-export const DIGITAL_SLOT_LABEL = "Instant Portal Unlock";
+export const DIGITAL_SLOT_LABEL = "Instant App Unlock";
 
 export interface CatalogProgram {
   id: ProgramId;
@@ -68,74 +62,14 @@ export interface CatalogProgram {
 
 export const CATALOG_PROGRAMS: readonly CatalogProgram[] = [
   {
-    id: "assessment",
-    name: "Vertical Jump & Reach Assessment",
-    mode: "FACILITY_SESSION",
-    pricePhp: 500,
-    duration: "60 min",
-    maxCapacity: 2,
-    includedGymCredits: 1,
-    defaultCoachId: "flight",
-  },
-  {
-    id: "training",
-    name: "First-Dunk & Rim Attack Clinic",
-    mode: "FACILITY_SESSION",
-    pricePhp: 1200,
-    duration: "90 min",
-    maxCapacity: 2,
-    includedGymCredits: 1,
-    defaultCoachId: "ralph",
-  },
-  {
-    id: "private",
-    name: "1-on-1 Private Flight Coaching",
-    mode: "FACILITY_SESSION",
-    pricePhp: 2000,
-    duration: "60 min",
-    maxCapacity: 1,
-    includedGymCredits: 1,
-    defaultCoachId: "chen",
-  },
-  {
-    id: "digital",
-    name: "8-Week Built-In Digital Jump Program",
+    id: "jump-foundation",
+    name: "FA Zone Jump Performance System",
     mode: "DIGITAL_PROGRAM",
-    pricePhp: 1499,
-    duration: "8 Weeks Self-Paced",
-    maxCapacity: 99,
-    includedGymCredits: 0,
-    defaultCoachId: "ralph",
-  },
-  {
-    id: "hybrid",
-    name: "8-Week Hybrid Flight Pass",
-    mode: "HYBRID_PASS",
-    pricePhp: 3499,
-    duration: "8 Weeks + 4 Gym Sessions",
-    maxCapacity: 2,
-    includedGymCredits: 4,
-    defaultCoachId: "flight",
-  },
-  {
-    id: "pickleball",
-    name: "Pickleball Court Rental",
-    mode: "COURT_RENTAL",
-    pricePhp: 300,
-    duration: "60 min · 5–10 Players",
-    maxCapacity: 1,
+    pricePhp: 499,
+    duration: "Beginner, Intermediate & Advanced (4 Wks/Tier)",
+    maxCapacity: 999,
     includedGymCredits: 0,
     defaultCoachId: "flight",
-  },
-  {
-    id: "halfcourt",
-    name: "Basketball Half-Court Rental",
-    mode: "COURT_RENTAL",
-    pricePhp: 300,
-    duration: "60 min · Up to 8 Players (₱50/head walk-in)",
-    maxCapacity: 1,
-    includedGymCredits: 0,
-    defaultCoachId: "ralph",
   },
 ] as const;
 
@@ -157,9 +91,13 @@ export function findCatalogProgram(id: string | null | undefined): CatalogProgra
   return CATALOG_PROGRAMS.find((p) => p.id === id) ?? null;
 }
 
+export function getFlagshipProgram(): CatalogProgram {
+  return CATALOG_PROGRAMS[0]!;
+}
+
 export function computeCatalogFees(programId: ProgramId | null, methodId: PayMethodId | null) {
-  const prog = findCatalogProgram(programId);
-  const training = prog?.pricePhp ?? 0;
+  const prog = findCatalogProgram(programId) ?? getFlagshipProgram();
+  const training = prog.pricePhp;
   const rate = methodId ? GATEWAY_RATES[methodId] : undefined;
   if (!rate) {
     return { training, processing: 0, gatewayAbsorbed: 0, total: training };

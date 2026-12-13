@@ -1,15 +1,26 @@
 {
-  "name": "FA Zone — Vertical Jump Training",
+  "name": "FA Zone Jump Performance App",
   "short_name": "FA Zone",
-  "description": "Book vertical jump training, track your progress and find FA Zone.",
-  "start_url": "/",
+  "description": "Guided 3-tier vertical jump training (Beginner, Intermediate & Advanced), offline motion loops, Jump & RSI Analyzer, and sleep/fueling plans.",
+  "start_url": "/#/app",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#0b0d0a",
+  "theme_color": "#0b0d0a",
+  "categories": ["sports", "fitness", "health"],
   "icons": [
-    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
   ]
 }

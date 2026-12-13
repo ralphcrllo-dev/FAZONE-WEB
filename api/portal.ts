@@ -11,6 +11,7 @@ import {
 import {
   checkRateLimit,
   cleanText,
+  clearAccountSessionCookie,
   clearPortalSessionCookie,
   createPortalSessionCookie,
   isValidPhMobile,
@@ -18,18 +19,30 @@ import {
   parseStrictNumber,
   pickCoachId,
   pickPainTrackId,
+  verifyAccountSessionCookie,
   verifyBotGuard,
   verifyPortalSessionCookie,
 } from "./_lib/security.js";
 import {
   addJumpLogForBooking,
   addVerifiedAthleteVideo,
+  getAccountAppData,
   getPortalDataByBookingNumber,
   requestBookingPortalOtp,
+  syncAccountOfflineState,
   updateAthleteDrillOrPain,
   verifyBookingPortalOtp,
   verifyBookingStrictCredentials,
 } from "./_lib/store.js";
+
+function sanitizeSyncStateObject(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const serialized = JSON.stringify(raw);
+  if (serialized.length > 24 * 1024) {
+    throw new Error("Offline sync payload exceeded size limit.");
+  }
+  return raw as Record<string, unknown>;
+}
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== "POST") {
@@ -42,7 +55,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   const ip = getClientIp(req);
-  const rl = checkRateLimit("portal", ip, 40, 60 * 1000);
+  const rl = checkRateLimit("portal", ip, 50, 60 * 1000);
   if (!rl.allowed) {
     return sendJson(res, 429, { error: "Too many portal requests. Wait a minute." });
   }
@@ -59,8 +72,63 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   try {
     if (action === "logout") {
-      res.setHeader("Set-Cookie", clearPortalSessionCookie());
+      res.setHeader("Set-Cookie", [clearPortalSessionCookie(req), clearAccountSessionCookie(req)]);
       return sendJson(res, 200, { ok: true, authMode });
+    }
+
+    const sessionAccountId = verifyAccountSessionCookie(req);
+
+    if (action === "get_app_state" || (action === "session" && sessionAccountId)) {
+      if (!sessionAccountId) {
+        return sendJson(res, 401, { authenticated: false, error: "Sign in with your FA Zone account." });
+      }
+      const appData = await getAccountAppData(sessionAccountId);
+      if (!appData.ok) {
+        if (appData.status === 401) {
+          res.setHeader("Set-Cookie", clearAccountSessionCookie(req));
+        }
+        return sendJson(res, appData.status, {
+          authenticated: appData.status === 403,
+          portalEntitled: false,
+          error: appData.error,
+          ...(appData.account ? { account: appData.account } : {}),
+        });
+      }
+      return sendJson(res, 200, {
+        authenticated: true,
+        portalEntitled: true,
+        authMode: "account",
+        ...appData,
+      });
+    }
+
+    if (action === "sync_offline_state") {
+      if (!sessionAccountId) {
+        return sendJson(res, 401, { error: "Sign in to sync workouts and recovery check-ins." });
+      }
+      let trainingState: Record<string, unknown> | undefined;
+      let recoveryState: Record<string, unknown> | undefined;
+      try {
+        trainingState = sanitizeSyncStateObject(body.trainingState);
+        recoveryState = sanitizeSyncStateObject(body.recoveryState);
+      } catch (err) {
+        return sendJson(res, 413, {
+          error: err instanceof Error ? err.message : "Sync payload is too large.",
+        });
+      }
+      const synced = await syncAccountOfflineState(sessionAccountId, {
+        trainingState,
+        recoveryState,
+      });
+      if (!synced.ok) {
+        return sendJson(res, synced.status, { error: synced.error });
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        authenticated: true,
+        portalEntitled: true,
+        account: synced.account,
+      });
     }
 
     if (action === "session") {
@@ -70,7 +138,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
       const data = await getPortalDataByBookingNumber(sessionBookingNumber);
       if (!data) {
-        res.setHeader("Set-Cookie", clearPortalSessionCookie());
+        res.setHeader("Set-Cookie", clearPortalSessionCookie(req));
         return sendJson(res, 200, { authenticated: false, authMode });
       }
       return sendJson(res, 200, { authenticated: true, ...data, authMode });
@@ -79,7 +147,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (action === "request_otp") {
       if (!emailCfg.canDeliverToCustomers) {
         return sendJson(res, 400, {
-          error: "Email OTP delivery is inactive. Use ticket code, email, and full mobile number to sign in.",
+          error: "Email OTP delivery is inactive. Use account login or booking credentials.",
         });
       }
       const botCheck = await verifyBotGuard(body, req);
@@ -109,7 +177,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         if (issued.status === 429) {
           return sendJson(res, 429, { error: issued.error });
         }
-        // Uniform response on non-matching ticket/email to prevent enumeration.
         return sendJson(res, 200, {
           ok: true,
           authMode,
@@ -155,7 +222,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!data) {
         return sendJson(res, 404, { error: "Booking ticket not found." });
       }
-      const sessionCookie = createPortalSessionCookie(bookingNumber);
+      const sessionCookie = createPortalSessionCookie(bookingNumber, req);
       if (!sessionCookie) {
         return sendJson(res, 500, { error: "Portal session signing is not configured." });
       }
@@ -193,7 +260,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       if (!data) {
         return sendJson(res, 404, { error: "Booking ticket not found." });
       }
-      const sessionCookie = createPortalSessionCookie(bookingNumber);
+      const sessionCookie = createPortalSessionCookie(bookingNumber, req);
       if (!sessionCookie) {
         return sendJson(res, 500, { error: "Portal session signing is not configured." });
       }
@@ -201,10 +268,17 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return sendJson(res, 200, { ...data, authMode });
     }
 
-    // All progress mutations require a verified signed HttpOnly Portal session cookie.
-    const sessionBookingNumber = verifyPortalSessionCookie(req);
+    let sessionBookingNumber = verifyPortalSessionCookie(req);
+    if (!sessionBookingNumber && sessionAccountId) {
+      const accountApp = await getAccountAppData(sessionAccountId);
+      if (!accountApp.ok) {
+        return sendJson(res, accountApp.status, { error: accountApp.error });
+      }
+      sessionBookingNumber = accountApp.booking?.bookingNumber ?? null;
+    }
+
     if (!sessionBookingNumber) {
-      return sendJson(res, 401, { error: "Sign in to the Athlete Portal before updating training data." });
+      return sendJson(res, 401, { error: "Sign in to an active paid account before updating training data." });
     }
 
     if (action === "toggle_drill") {
@@ -235,22 +309,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     if (action === "add_jump_log") {
-      const vertIn = parseStrictNumber(body.verticalInches, 12, 55);
-      const reachCm = body.standingReachCm !== undefined ? parseStrictNumber(body.standingReachCm, 130, 310) : undefined;
+      const vertIn = parseStrictNumber(body.verticalInches, 6, 55);
+      const reachCm = body.standingReachCm !== undefined ? parseStrictNumber(body.standingReachCm, 120, 310) : undefined;
       const coachId = pickCoachId(body.coachId) ?? "flight";
       const note = cleanText(body.coachNote, 300);
       if (vertIn === null) {
-        return sendJson(res, 400, { error: "Enter vertical jump between 12 and 55 inches." });
+        return sendJson(res, 400, { error: "Enter vertical jump between 6 and 55 inches." });
       }
       if (body.standingReachCm !== undefined && reachCm === null) {
-        return sendJson(res, 400, { error: "Standing reach must be between 130 and 310 cm." });
+        return sendJson(res, 400, { error: "Standing reach must be between 120 and 310 cm." });
       }
       const jumpRes = await addJumpLogForBooking({
         bookingNumber: sessionBookingNumber,
         verticalInches: vertIn,
         ...(reachCm !== undefined && reachCm !== null ? { standingReachCm: reachCm } : {}),
         coachId,
-        coachNote: note || "Athlete portal vertical jump check logged.",
+        coachNote: note || "Athlete vertical jump check logged.",
         isPortalAthlete: true,
       });
       if (!jumpRes.ok) return sendJson(res, jumpRes.status, { error: jumpRes.error });

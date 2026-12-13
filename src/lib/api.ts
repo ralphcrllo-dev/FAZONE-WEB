@@ -18,9 +18,39 @@ export type BookingRecordStatus =
   | "CANCELLED"
   | "EXPIRED";
 
+export interface PublicAthleteAccount {
+  id: string;
+  email: string;
+  fullName: string;
+  age: number;
+  phone: string;
+  guardianConsent: boolean;
+  guardianName: string;
+  guardianPhone: string;
+  consentAcceptedAt: string | null;
+  hasPaidAccess: boolean;
+  paidProgramId: string | null;
+  paidAt: string | null;
+  pendingBookingNumber?: string | null;
+  pendingPaymentRef?: string | null;
+  pendingPaymentMethod?: PayMethodId | null;
+  trainingState: Record<string, unknown>;
+  recoveryState: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthSessionResponse {
+  authenticated: boolean;
+  account: PublicAthleteAccount | null;
+  ok?: boolean;
+  message?: string;
+}
+
 export interface BookingRecord {
   id: string;
   bookingNumber: string;
+  accountId?: string | null;
   paymentReference: string;
   programId: ProgramId;
   programName: string;
@@ -99,33 +129,14 @@ export interface InquiryRecord {
   resolved: boolean;
 }
 
-export interface SlotAvailabilityResponse {
-  closed: boolean;
-  maxCapacity: number;
-  slots: Record<string, { booked: number; remaining: number; blockedBy?: string }>;
-}
-
-export interface PortalDataResponse {
-  booking: BookingRecord;
-  jumpLogs: JumpLogRecord[];
-  videoSubmissions: VideoSubmissionRecord[];
-  portalEntitled?: boolean;
-  portalNotice?: string;
-  authMode?: "otp" | "credentials";
-}
-
-export interface PortalOtpRequestResponse {
-  ok: boolean;
-  authMode: "otp" | "credentials";
-  message: string;
-}
-
 export interface HealthResponse {
   ok: boolean;
   turnstileEnabled: boolean;
   paymentMode: "manual" | "paymongo";
   emailConfigured: boolean;
   portalAuthMode: "otp" | "credentials";
+  programId: ProgramId;
+  programPricePhp: number;
 }
 
 export interface BookingPassSummary {
@@ -184,13 +195,19 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-export async function fetchPublicSlots(dateIso: string, programId: ProgramId): Promise<SlotAvailabilityResponse> {
-  const qs = new URLSearchParams({ date: dateIso, programId });
-  return apiJson<SlotAvailabilityResponse>(`/api/slots?${qs.toString()}`, { method: "GET" });
-}
-
 export async function fetchHealthStatus(): Promise<HealthResponse> {
   return apiJson<HealthResponse>("/api/health", { method: "GET" });
+}
+
+export async function authGetSession(): Promise<AuthSessionResponse> {
+  return apiJson<AuthSessionResponse>("/api/auth", { method: "GET" });
+}
+
+export async function authPostAction<T = AuthSessionResponse>(payload: Record<string, unknown>): Promise<T> {
+  return apiJson<T>("/api/auth", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function createBookingOnServer(
@@ -242,7 +259,7 @@ export async function createInquiryOnServer(payload: Record<string, unknown>): P
   });
 }
 
-export async function portalApiCall<T = PortalDataResponse>(payload: Record<string, unknown>): Promise<T> {
+export async function portalApiCall<T = Record<string, unknown>>(payload: Record<string, unknown>): Promise<T> {
   return apiJson<T>("/api/portal", {
     method: "POST",
     body: JSON.stringify(payload),

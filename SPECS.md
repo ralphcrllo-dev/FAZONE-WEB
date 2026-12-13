@@ -5,62 +5,44 @@
 - **Co-Founder & Head Performance Coach:** Coach Flight Albiso
 - **Assistant Coach & System Architect:** Coach Ralph Carillo (Jay Ralph Carillo, BSIT, Basketball Dunker, Jump Program Specialist)
 - **Assistant Coach:** Coach Chen Mendoza
-- **Facility Location:** FA Zone Athletic Performance Facility, Thunderbird, North Caloocan, Metro Manila 1420
-- **Operating Schedule:** Monday to Saturday, `8:00 AM - 8:00 PM` (`Asia/Manila`); closed Sundays (Digital Athlete Portal remains accessible 24/7).
-- **Target Athlete Scope:** **All ages (`4–99`, zero minimum age restriction)**. Any athlete or inquiry submitter under 18 must provide Parent/Guardian Full Name, Parent/Guardian Mobile Number, and explicit guardian consent under Philippine Data Privacy Act (`RA 10173`).
-- **System Goal:** Route Messenger, Instagram, TikTok, Facebook, Google Search, and Thunderbird walk-in clients into one secure booking, payment-verification, email-notification, and Athlete Portal training system.
+- **Facility Reference:** Thunderbird, North Caloocan, Metro Manila 1420 (8:00 AM - 8:00 PM Mon-Sat; Digital App 24/7 online & offline)
+- **Target Athlete Scope:** **All ages (`4-99`, zero minimum age restriction)**. Any athlete under 18 must provide Parent/Guardian Full Name, Parent/Guardian Mobile Number, and explicit guardian consent under the Philippine Data Privacy Act (`RA 10173`).
 
 ---
 
 ## 2. Active Offerings (`shared/catalog.ts`)
 
-| ID | Offering | Mode | Price (PHP) | Slot Capacity | Gym Credits |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `assessment` | Vertical Jump & Reach Assessment (60 min) | `FACILITY_SESSION` | ₱500 | 2 | 1 |
-| `training` | First-Dunk & Rim Attack Clinic (90 min) | `FACILITY_SESSION` | ₱1,200 | 2 | 1 |
-| `private` | 1-on-1 Private Flight Coaching (60 min) | `FACILITY_SESSION` | ₱2,000 | 1 | 1 |
-| `digital` | 8-Week Built-In Digital Jump Program (8 Weeks) | `DIGITAL_PROGRAM` | ₱1,499 | 99 (`Instant Portal Unlock`) | 0 |
-| `hybrid` | 8-Week Hybrid Flight Pass (8 Weeks + 4 Sessions) | `HYBRID_PASS` | ₱3,499 | 2 | 4 |
-| `pickleball` | Pickleball Court Rental (60 min, 5-10 players) | `COURT_RENTAL` | ₱300 | 1 (exclusive court hour) | 0 |
-| `halfcourt` | Basketball Half-Court Rental (60 min, up to 8 players) | `COURT_RENTAL` | ₱300 | 1 (exclusive court hour) | 0 |
+| ID | Offering | Mode | Default Price (PHP) | Access Scope |
+| :--- | :--- | :--- | :--- | :--- |
+| `jump-foundation` | FA Zone Jump Performance System | `DIGITAL_PROGRAM` | ₱499 (One-Time) | Lifetime account unlock for Beginner, Intermediate & Advanced (4 Weeks x 5 Days each) |
 
-Physical slots enforce mutual exclusion at Thunderbird: any active `COURT_RENTAL` blocks coaching slots at that hour, and any active coaching session blocks `COURT_RENTAL` and conflicting coaching programs.
+All 7 legacy facility session and court rental listings stay soft-deactivated (`is_active = false`) in `public.programs` to preserve historical booking foreign keys while focusing the website exclusively on the unified training app.
 
 ---
 
-## 3. Payment & Settlement Architecture (100% Online, Zero-DTI Active)
+## 3. Account Auth, One-Time Payment Gate & Zero-DTI Settlement
 
-1. **No Cash Hold Option:** `CASH_HOLD` is disabled across all bookings (in-person, digital, hybrid, and court rentals settle 100% online).
-2. **Active Online Manual Transfer Rails (`PAYMENT_MODE=manual`):**
-   - `qrph`: QR Ph Merchant Transfer (`0%` extra athlete surcharge)
-   - `gcash`: GCash App Transfer (`0%` extra surcharge)
-   - `maya`: Maya Wallet Transfer (`0%` extra surcharge)
-   - `dob`: InstaPay / PESONet Bank Transfer (`0%` extra surcharge)
-3. **Anti-Fraud & Inventory Rules:**
-   - Unique active `payment_reference` enforcement (`idx_bookings_unique_payment_ref`, HTTP `409` on duplicate reuse).
-   - Maximum `2` concurrent unpaid active bookings (`PENDING_VERIFICATION` / `PENDING_PAYMENT`) per mobile number or email.
-   - Server-side rate limiting, Turnstile verification, and atomic PostgreSQL reservation RPC (`create_booking_atomic` using `pg_advisory_xact_lock`).
-4. **Dormant PayMongo v2 Adapter:** `api/checkout.ts` and `api/paymongo-webhook.ts` remain isolated behind `PAYMENT_MODE=paymongo` and inactive until business/DTI registration is completed.
+1. **Account Auth (`/api/auth`):**
+   - Email + password authentication using `crypto.scryptSync` + 16-byte random salt (`timingSafeEqual`).
+   - Signed `HttpOnly; SameSite=Strict; Secure` cookie (`fa_zone_account_session`) plus OTP-based password reset (`request_reset`, `reset_password`).
+   - Strict Paywall Rule (`athlete_accounts.has_paid_access boolean not null default false`): Unpaid accounts (`has_paid_access = false`) receive `HTTP 403` from `/api/portal` and see the locked paywall UI inside `#/app`.
+2. **One-Time Online Settlement (`PAYMENT_MODE=manual`):**
+   - `CASH_HOLD_ENABLED = false` across checkout.
+   - Zero-surcharge online channels: `qrph`, `gcash`, `maya`, `dob`.
+   - Duplicate active `payment_reference` blocked (`HTTP 409`); max `2` active unpaid holds per email/phone; atomic PostgreSQL creation (`create_booking_atomic` RPC).
+   - Coach Admin (`#/admin`) clicking **Confirm paid** flips both `bookings.status = 'PAID_CONFIRMED'` and `athlete_accounts.has_paid_access = true`, unlocking `/api/portal` (`HTTP 200`) and `#/app`.
 
 ---
 
-## 4. Transactional Emails & Athlete Portal Security
+## 4. Dual Online & Offline App Architecture (`#/app`)
 
-1. **Zero-Dependency Email Adapter (`api/_lib/email.ts`):**
-   - Primary without a custom domain: Direct TLS SMTPS (`smtp.gmail.com:465`) using a free Gmail account + Google App Password (`SMTP_USER`, `SMTP_PASS`).
-   - Secondary with custom domain DNS: Resend REST API (`RESEND_API_KEY`, `MAIL_FROM`).
-   - Email triggers: Athlete ticket receipt on booking creation (`FAZ-YYMMDD-XXXXXXXX`), Payment Verified / Portal Unlocked notice, 6-digit Portal login OTP codes, and Coach Inbox Alerts (`COACH_ALERT_EMAIL`) for new bookings and contact inquiries.
-2. **Athlete Portal Authentication (`/api/portal`):**
-   - Booking numbers carry 32-bit hex randomness (`FAZ-YYMMDD-XXXXXXXX`, `randomBytes(4)`).
-   - Login uses a 6-digit single-use Email OTP (`10 min` TTL, max `5` attempts before `15 min` lockout) when email delivery is configured, or Turnstile + Ticket Code + Registered Email + Full Mobile Number otherwise.
-   - Authenticated portal state lives inside a signed `HttpOnly; SameSite=Strict; Secure` cookie (`fa_zone_portal_session`), not raw `sessionStorage` PII, and `Sign Out` clears client buffers.
-   - Unpaid tickets allow view-only ticket status inspection (phone/email/health notes redacted) while locking Phases 2-3, drill saves, pain tracks, jump logs, and clip reviews (`HTTP 403`).
-
----
-
-## 5. Privacy, Consent & Engineering Standards
-
-- **RA 10173 & Minor Compliance:** Explicit required opt-in checkboxes cover Sensitive Personal Information (`injury_notes`, pain scores, age) and Physical Assumption-of-Risk / Non-Medical Waiver / Refund Terms with stored `consent_accepted_at`. Users under 18 must supply `guardian_name`, `guardian_phone`, and `guardian_consent` on both `#/book` and `#/contact`.
-- **Admin Security:** Formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) are neutralized in CSV exports; `/api/admin` paginates records (`limit`/`offset`); `jump_logs` distinguish `coach_verified = true` from athlete self-entries.
-- **Database Schema (`supabase/schema.sql`):** Core tables `programs`, `bookings`, `jump_logs`, `video_submissions`, and `inquiries` protected by PostgreSQL RLS and `revoke all` from `anon`/`authenticated`.
-- **Editorial & Engineering Standards:** Follow `stop-slop` (zero adverbs, zero em dashes, active voice), Tailwind CSS v4 + clean architecture (`shared/catalog.ts` parity enforced by `scripts/check-db-sync.mjs`).
+1. **Three-Tier Progression Engine (`src/data/exercises.ts`, `src/data/programSystem.ts`):**
+   - **36 original FA Zone exercises** across **3 equipment tracks** (`Court/Bodyweight`, `Home Dumbbell`, `Full Gym`) and **3 scaling levels (`L1 / L2 / L3`)**.
+   - **60 guided training days** (`beginner`, `intermediate`, `advanced` x 4 weeks x 5 days) with deterministic `advanceWorkoutDay()`, `applyGameDayModulation()` (-40% plyo contacts), `suggestNextLoad()` (overridable `kg`/`lb` increments), and automated `painSwaps` at joint soreness `>= 3/10`.
+   - Original 60fps biomechanical SVG `<ExerciseMotionPlayer />` (`0.5x` slow-mo + local `IndexedDB media_blobs` form clip attachment).
+2. **Offline Jump & RSI Analyzer (`src/pages/Measure.tsx`, `src/data/jumpPhysics.ts`):**
+   - Camera live recording (`MediaRecorder`), uploaded clips, or calibrated samples at `30-240fps`, luminance-spike motion detection assist, matched protocol comparison (`CMJ`, `2-Ft Approach`, `1-Ft Approach`, `Drop RSI`), Sayers Peak Power (`W`), PNG HUD export, and `IndexedDB` persistence.
+3. **Recovery, Sleep & PH Fueling (`src/data/recoveryEngine.ts`, `src/pages/RecoveryView.tsx`):**
+   - Interactive Front/Posterior anatomical `<JointReadinessPicker />`, wake-time 5- and 6-cycle bedtime calculator, and bodyweight-calibrated Filipino meal macro recommendations.
+4. **Offline Persistence & Sync (`src/db/fazoneDb.ts`, `public/sw.js`):**
+   - Vite build injects all built `/assets/*` bundles into `dist/sw.js` precache manifest so `#/app` boots cleanly with no internet connection and flushes queued `IndexedDB` updates via `POST /api/portal { action: "sync_offline_state" }` once online.

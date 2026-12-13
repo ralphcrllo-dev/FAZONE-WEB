@@ -123,7 +123,7 @@ try {
     getEmailDeliveryConfig,
     createBookingRecord,
     attachPaymongoCheckout,
-    getPublicSlotAvailability,
+    findBookingByNumberOrCheckout,
     getPortalDataByBookingNumber,
     verifyBookingStrictCredentials,
     requestBookingPortalOtp,
@@ -258,9 +258,9 @@ try {
 
   await runCase("All-ages (4-99), under-18 guardian details, privacyConsent, and disabled cash/card enforcement", async () => {
     const baseValid = {
-      programId: "assessment",
+      programId: "jump-foundation",
       date: nextOpenWeekdayIso(7),
-      time: "9:00 AM",
+      time: "Instant App Unlock",
       coachId: "flight",
       method: "gcash",
       paymentReference: "GCASH90123456",
@@ -344,9 +344,9 @@ try {
     const dLimit3 = nextOpenWeekdayIso(12);
     const b1 = await createBookingRecord(
       {
-        programId: "assessment",
+        programId: "jump-foundation",
         date: dLimit1,
-        time: "8:00 AM",
+        time: "Instant App Unlock",
         coachId: "flight",
         method: "qrph",
         paymentReference: "DUPREF-888111",
@@ -374,9 +374,9 @@ try {
 
     const dup = await createBookingRecord(
       {
-        programId: "assessment",
+        programId: "jump-foundation",
         date: dLimit1,
-        time: "10:00 AM",
+        time: "Instant App Unlock",
         coachId: "flight",
         method: "gcash",
         paymentReference: "DUPREF-888111",
@@ -405,9 +405,9 @@ try {
 
     const b2 = await createBookingRecord(
       {
-        programId: "assessment",
+        programId: "jump-foundation",
         date: dLimit2,
-        time: "8:00 AM",
+        time: "Instant App Unlock",
         coachId: "flight",
         method: "maya",
         paymentReference: "UNIQ-REF-222222",
@@ -435,9 +435,9 @@ try {
 
     const b3 = await createBookingRecord(
       {
-        programId: "assessment",
+        programId: "jump-foundation",
         date: dLimit3,
-        time: "8:00 AM",
+        time: "Instant App Unlock",
         coachId: "flight",
         method: "maya",
         paymentReference: "UNIQ-REF-333333",
@@ -468,9 +468,9 @@ try {
   await runCase("Unpaid Portal cookie redacts PII, rejects 4-digit shortcuts, blocks mutations (403), and tracks OTP lockout", async () => {
     const created = await createBookingRecord(
       {
-        programId: "assessment",
+        programId: "jump-foundation",
         date: nextOpenWeekdayIso(14),
-        time: "9:00 AM",
+        time: "Instant App Unlock",
         coachId: "flight",
         method: "gcash",
         paymentReference: "GCASH99887766",
@@ -602,13 +602,13 @@ try {
     assert.equal(otpIssued2.ok, false); // cooldown or locked cleanly
   });
 
-  await runCase("PayMongo PENDING_PAYMENT Web-Standard webhook settles idempotently, rejects short pay, expired releases slot", async () => {
+  await runCase("PayMongo PENDING_PAYMENT Web-Standard webhook settles idempotently, rejects short pay, expired marks EXPIRED", async () => {
     const rentalDate = nextOpenWeekdayIso(16);
     const res1 = await createBookingRecord(
       {
-        programId: "halfcourt",
+        programId: "jump-foundation",
         date: rentalDate,
-        time: "10:00 AM",
+        time: "Instant App Unlock",
         coachId: "flight",
         method: "qrph",
         paymentReference: "",
@@ -617,15 +617,15 @@ try {
         guardianConsent: true,
         guardianName: "",
         guardianPhone: "",
-        sport: "Half-Court Rental (1 Hour)",
+        sport: "Volleyball",
         phone: "09182223344",
         email: "maria@example.com",
-        heightCm: 0,
-        weightKg: 0,
-        standingReachCm: 0,
-        currentVerticalIn: 0,
-        rimStatus: "Court Rental",
-        takeoffStyle: "Facility Reservation",
+        heightCm: 170,
+        weightKg: 60,
+        standingReachCm: 220,
+        currentVerticalIn: 24,
+        rimStatus: "Below backboard / net",
+        takeoffStyle: "Two-Foot Jumper",
         sourceChannel: "web",
         socialHandle: "",
         injuryNotes: "",
@@ -634,9 +634,6 @@ try {
     );
     assert.equal(res1.ok, true);
     await attachPaymongoCheckout(res1.booking.bookingNumber, "cs_court_001");
-
-    const lockedSlots = await getPublicSlotAvailability(rentalDate, "halfcourt");
-    assert.equal(lockedSlots.slots["10:00 AM"].remaining, 0);
 
     const shortPay = await markBookingPaidFromGateway({
       bookingNumber: res1.booking.bookingNumber,
@@ -700,12 +697,12 @@ try {
     assert.equal(passRes.json.pass.status, "PAID_CONFIRMED");
     assert.equal(passRes.json.pass.phone, undefined);
 
-    // Expired hold releases slot
+    // Expired hold marks booking EXPIRED cleanly
     const res2 = await createBookingRecord(
       {
-        programId: "halfcourt",
+        programId: "jump-foundation",
         date: rentalDate,
-        time: "2:00 PM",
+        time: "Instant App Unlock",
         coachId: "flight",
         method: "maya",
         paymentReference: "",
@@ -714,15 +711,15 @@ try {
         guardianConsent: true,
         guardianName: "",
         guardianPhone: "",
-        sport: "Half-Court Rental (1 Hour)",
+        sport: "Basketball",
         phone: "09195556677",
         email: "marco@example.com",
-        heightCm: 0,
-        weightKg: 0,
-        standingReachCm: 0,
-        currentVerticalIn: 0,
-        rimStatus: "Court Rental",
-        takeoffStyle: "Facility Reservation",
+        heightCm: 176,
+        weightKg: 70,
+        standingReachCm: 230,
+        currentVerticalIn: 27,
+        rimStatus: "Below backboard / net",
+        takeoffStyle: "Two-Foot Jumper",
         sourceChannel: "web",
         socialHandle: "",
         injuryNotes: "",
@@ -731,8 +728,8 @@ try {
     );
     assert.equal(res2.ok, true);
     await markBookingExpiredOrCancelled(res2.booking.bookingNumber, null, "EXPIRED");
-    const afterExpire = await getPublicSlotAvailability(rentalDate, "halfcourt");
-    assert.equal(afterExpire.slots["2:00 PM"].remaining, 1);
+    const expiredRec = await findBookingByNumberOrCheckout(res2.booking.bookingNumber, null);
+    assert.equal(expiredRec?.status, "EXPIRED");
   });
 
   await runCase("Admin security, cross-origin check, strict resolve boolean, and minimal public /api/health", async () => {

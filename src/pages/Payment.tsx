@@ -47,12 +47,11 @@ function isTrustedPaymongoCheckoutUrl(rawUrl: string): boolean {
 export default function Payment({
   booking,
   update,
-  setStep,
   go,
 }: {
   booking: BookingState;
   update: (p: Partial<BookingState>) => void;
-  setStep: (s: number) => void;
+  setStep?: (s: number) => void;
   go: (r: Route, q?: string) => void;
 }) {
   const [formStartedAt] = useState(() => Date.now());
@@ -135,20 +134,19 @@ export default function Payment({
       <div className="flow">
         <div className="flow-inner empty-state">
           <h1 className="flow-title" style={{ textTransform: "none", letterSpacing: "-0.025em" }}>
-            Complete your reservation details first
+            Complete your enrollment details first
           </h1>
           <p className="flow-sub">
-            Select your program or court rental, enter contact details, and accept the privacy and training terms before checkout.
+            Confirm your athlete email, height, weight, and RA 10173 privacy agreement before paying for your FA Zone Jump Performance System pass.
           </p>
           <button
             type="button"
             className="fa-btn fa-btn--primary"
             onClick={() => {
-              setStep(program ? 3 : 0);
-              go("book");
+              go("enroll");
             }}
           >
-            Return to booking
+            Return to enrollment
           </button>
         </div>
       </div>
@@ -262,12 +260,11 @@ export default function Payment({
           type="button"
           className="flow-back"
           onClick={() => {
-            setStep(4);
-            go("book");
+            go("enroll");
           }}
         >
           <Icon name="back" size={18} />
-          Back to booking review
+          Back to enrollment details
         </button>
 
         <div className="flow-head">

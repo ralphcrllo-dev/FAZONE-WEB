@@ -16,11 +16,15 @@ import {
 } from "../../shared/catalog.js";
 import {
   generateSixDigitOtp,
+  hashAccountResetOtp,
   hashPortalOtp,
   normalizePhMobileDigits,
+  verifyAccountResetOtpHash,
+  verifyPasswordScrypt,
   verifyPortalOtpHash,
   type ValidatedBookingInput,
   type ValidatedInquiryInput,
+  type ValidatedRegisterInput,
 } from "./security.js";
 
 export type BookingRecordStatus =
@@ -67,6 +71,7 @@ export function isPendingBookingExpired(booking: {
 export interface BookingRecord {
   id: string;
   bookingNumber: string;
+  accountId?: string | null;
   paymentReference: string;
   programId: ProgramId;
   programName: string;
@@ -167,6 +172,55 @@ const memBookings: BookingRecord[] = [];
 const memJumpLogs: JumpLogRecord[] = [];
 const memVideos: VideoSubmissionRecord[] = [];
 const memInquiries: InquiryRecord[] = [];
+
+export interface AthleteAccountRecord {
+  id: string;
+  email: string;
+  passwordHash: string;
+  fullName: string;
+  age: number;
+  phone: string;
+  guardianConsent: boolean;
+  guardianName: string;
+  guardianPhone: string;
+  consentAcceptedAt: string | null;
+  hasPaidAccess: boolean;
+  paidProgramId: string | null;
+  paidAt: string | null;
+  resetOtpHash: string | null;
+  resetOtpExpiresAt: string | null;
+  resetOtpAttempts: number;
+  resetOtpLockedUntil: string | null;
+  resetOtpSentAt: string | null;
+  trainingState: Record<string, unknown>;
+  recoveryState: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicAthleteAccount {
+  id: string;
+  email: string;
+  fullName: string;
+  age: number;
+  phone: string;
+  guardianConsent: boolean;
+  guardianName: string;
+  guardianPhone: string;
+  consentAcceptedAt: string | null;
+  hasPaidAccess: boolean;
+  paidProgramId: string | null;
+  paidAt: string | null;
+  pendingBookingNumber?: string | null;
+  pendingPaymentRef?: string | null;
+  pendingPaymentMethod?: PayMethodId | null;
+  trainingState: Record<string, unknown>;
+  recoveryState: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const memAccounts: AthleteAccountRecord[] = [];
 
 function getSupabaseConfig(): { url: string; key: string } | null {
   const url = process.env.SUPABASE_URL?.trim().replace(/\/+$/, "");
@@ -317,6 +371,7 @@ function formatManilaTimestamp(): string {
 interface SbBookingRow {
   id: string;
   booking_number: string;
+  account_id?: string | null;
   payment_reference: string;
   program_id: ProgramId;
   program_name: string;
@@ -367,6 +422,7 @@ function mapSbBooking(r: SbBookingRow): BookingRecord {
   return {
     id: r.id,
     bookingNumber: r.booking_number,
+    accountId: r.account_id ?? null,
     paymentReference: r.payment_reference || "",
     programId: r.program_id,
     programName: r.program_name,
@@ -527,9 +583,56 @@ function extractRpcFailure(errText: string): { status: number; message: string }
   return null;
 }
 
+async function seedAccountBaselineProfileFromBooking(
+  accountId: string | null | undefined,
+  input: ValidatedBookingInput
+): Promise<void> {
+  if (input.heightCm <= 0 && input.weightKg <= 0 && input.standingReachCm <= 0) {
+    return;
+  }
+  const row = accountId
+    ? await fetchAccountRowById(accountId)
+    : await fetchAccountRowByEmail(input.email);
+  if (!row) return;
+
+  const nowIso = new Date().toISOString();
+  const existingProfile =
+    row.trainingState?.profile && typeof row.trainingState.profile === "object"
+      ? (row.trainingState.profile as Record<string, unknown>)
+      : {};
+
+  const mergedProfile = {
+    ...existingProfile,
+    fullName: input.fullName || existingProfile.fullName || row.fullName,
+    age: input.age || existingProfile.age || row.age,
+    ...(input.heightCm > 0 ? { heightCm: input.heightCm } : {}),
+    ...(input.weightKg > 0 ? { weightKg: input.weightKg } : {}),
+    ...(input.standingReachCm > 0 ? { standingReachCm: input.standingReachCm } : {}),
+    updatedAt: nowIso,
+  };
+  const nextTraining = { ...row.trainingState, profile: mergedProfile };
+
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${row.id}` });
+    await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        training_state: nextTraining,
+        updated_at: nowIso,
+      }),
+    });
+    return;
+  }
+
+  row.trainingState = nextTraining;
+  row.updatedAt = nowIso;
+}
+
 export async function createBookingRecord(
   input: ValidatedBookingInput,
-  mode: "manual" | "paymongo" = "manual"
+  mode: "manual" | "paymongo" = "manual",
+  accountId?: string | null
 ): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
   const prog = findCatalogProgram(input.programId);
   if (!prog) {
@@ -549,6 +652,7 @@ export async function createBookingRecord(
     await syncCatalogProgramsToSupabase().catch(() => {});
     const fullPayload: Record<string, unknown> = {
       booking_number: bookingNumber,
+      ...(accountId ? { account_id: accountId } : {}),
       payment_reference: paymentRefValue,
       program_id: prog.id,
       program_name: prog.name,
@@ -596,6 +700,7 @@ export async function createBookingRecord(
       });
       const rpcRow = rpcRows?.[0];
       if (rpcRow) {
+        await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
         return { ok: true, booking: mapSbBooking(rpcRow) };
       }
     } catch (err) {
@@ -682,6 +787,7 @@ export async function createBookingRecord(
       }
       if (!msg.includes("PGRST204")) throw err;
       const legacyPayload = { ...fullPayload };
+      delete legacyPayload.account_id;
       delete legacyPayload.guardian_name;
       delete legacyPayload.guardian_phone;
       delete legacyPayload.consent_accepted_at;
@@ -710,6 +816,7 @@ export async function createBookingRecord(
       });
     }
 
+    await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
     return { ok: true, booking: mapSbBooking(row) };
   }
 
@@ -765,6 +872,7 @@ export async function createBookingRecord(
   const record: BookingRecord = {
     id: `bk-${Date.now()}-${randomBytes(2).toString("hex")}`,
     bookingNumber,
+    accountId: accountId ?? null,
     paymentReference: paymentRefValue,
     programId: prog.id,
     programName: prog.name,
@@ -818,6 +926,7 @@ export async function createBookingRecord(
     });
   }
 
+  await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
   return { ok: true, booking: record };
 }
 
@@ -1653,16 +1762,25 @@ export async function adminUpdateBookingStatus(
     if (!existing[0]) return { updated: false };
     const wasPaid = existing[0].status === "PAID_CONFIRMED" || existing[0].status === "CHECKED_IN";
 
+    const patchBody: Record<string, unknown> = { status };
+    if (status === "PAID_CONFIRMED" || status === "CHECKED_IN") {
+      patchBody.paid_at = new Date().toISOString();
+    }
+
     const qs = new URLSearchParams({ id: `eq.${id}` });
     const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`, {
       method: "PATCH",
       headers: { Prefer: "return=representation" },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(patchBody),
     });
     if (!rows[0]) return { updated: false };
+    const mapped = mapSbBooking(rows[0]);
+    if (isBookingEntitled(mapped)) {
+      await grantAccountPaidAccessByBooking(mapped).catch(() => {});
+    }
     return {
       updated: true,
-      booking: mapSbBooking(rows[0]),
+      booking: mapped,
       transitionedToPaid: !wasPaid && status === "PAID_CONFIRMED",
     };
   }
@@ -1670,6 +1788,12 @@ export async function adminUpdateBookingStatus(
   if (!found) return { updated: false };
   const wasPaid = found.status === "PAID_CONFIRMED" || found.status === "CHECKED_IN";
   found.status = status;
+  if ((status === "PAID_CONFIRMED" || status === "CHECKED_IN") && !found.paidAt) {
+    found.paidAt = new Date().toISOString();
+  }
+  if (isBookingEntitled(found)) {
+    await grantAccountPaidAccessByBooking(found);
+  }
   return {
     updated: true,
     booking: found,
@@ -1822,9 +1946,11 @@ export async function markBookingPaidFromGateway(input: {
         error: "Booking status changed concurrently before gateway settlement.",
       };
     }
+    const mapped = mapSbBooking(rows[0]);
+    await grantAccountPaidAccessByBooking(mapped).catch(() => {});
     return {
       ok: true,
-      booking: mapSbBooking(rows[0]),
+      booking: mapped,
       alreadyPaid: false,
     };
   }
@@ -1835,6 +1961,7 @@ export async function markBookingPaidFromGateway(input: {
   if (input.paymentId) found.paymongoPaymentId = input.paymentId;
   if (input.eventId) found.webhookEventId = input.eventId;
   found.paidAt = paidAtIso;
+  await grantAccountPaidAccessByBooking(found);
   return { ok: true, booking: found, alreadyPaid: false };
 }
 
@@ -1862,3 +1989,524 @@ export async function markBookingExpiredOrCancelled(
   found.status = nextStatus;
   return found;
 }
+
+interface SbAthleteAccountRow {
+  id: string;
+  email: string;
+  password_hash: string;
+  full_name: string;
+  age: number;
+  phone: string;
+  guardian_consent: boolean;
+  guardian_name: string;
+  guardian_phone: string;
+  consent_accepted_at: string | null;
+  has_paid_access: boolean;
+  paid_program_id: string | null;
+  paid_at: string | null;
+  reset_otp_hash: string | null;
+  reset_otp_expires_at: string | null;
+  reset_otp_attempts: number;
+  reset_otp_locked_until: string | null;
+  reset_otp_sent_at: string | null;
+  training_state: Record<string, unknown> | null;
+  recovery_state: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function asPlainObject(val: unknown): Record<string, unknown> {
+  return val && typeof val === "object" && !Array.isArray(val) ? (val as Record<string, unknown>) : {};
+}
+
+function mapSbAccount(r: SbAthleteAccountRow): AthleteAccountRecord {
+  return {
+    id: r.id,
+    email: r.email.trim().toLowerCase(),
+    passwordHash: r.password_hash,
+    fullName: r.full_name,
+    age: Number(r.age),
+    phone: r.phone || "",
+    guardianConsent: Boolean(r.guardian_consent),
+    guardianName: r.guardian_name || "",
+    guardianPhone: r.guardian_phone || "",
+    consentAcceptedAt: r.consent_accepted_at ?? null,
+    hasPaidAccess: Boolean(r.has_paid_access),
+    paidProgramId: r.paid_program_id ?? null,
+    paidAt: r.paid_at ?? null,
+    resetOtpHash: r.reset_otp_hash ?? null,
+    resetOtpExpiresAt: r.reset_otp_expires_at ?? null,
+    resetOtpAttempts: Number(r.reset_otp_attempts ?? 0),
+    resetOtpLockedUntil: r.reset_otp_locked_until ?? null,
+    resetOtpSentAt: r.reset_otp_sent_at ?? null,
+    trainingState: asPlainObject(r.training_state),
+    recoveryState: asPlainObject(r.recovery_state),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function toPublicAccount(
+  acc: AthleteAccountRecord,
+  pending?: { bookingNumber: string; paymentReference: string; paymentMethod: PayMethodId } | null
+): PublicAthleteAccount {
+  return {
+    id: acc.id,
+    email: acc.email,
+    fullName: acc.fullName,
+    age: acc.age,
+    phone: acc.phone,
+    guardianConsent: acc.guardianConsent,
+    guardianName: acc.guardianName,
+    guardianPhone: acc.guardianPhone,
+    consentAcceptedAt: acc.consentAcceptedAt,
+    hasPaidAccess: acc.hasPaidAccess,
+    paidProgramId: acc.paidProgramId,
+    paidAt: acc.paidAt,
+    pendingBookingNumber: pending?.bookingNumber ?? null,
+    pendingPaymentRef: pending?.paymentReference ?? null,
+    pendingPaymentMethod: pending?.paymentMethod ?? null,
+    trainingState: acc.trainingState,
+    recoveryState: acc.recoveryState,
+    createdAt: acc.createdAt,
+    updatedAt: acc.updatedAt,
+  };
+}
+
+async function fetchBookingsForAccountIdentity(accountId: string, email: string): Promise<BookingRecord[]> {
+  const cleanEmail = email.trim().toLowerCase().replace(/"/g, "");
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({
+      select: "*",
+      or: `(account_id.eq.${accountId},email.ilike."${cleanEmail}")`,
+      order: "created_at.desc",
+      limit: "25",
+    });
+    const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`).catch(async () => {
+      const fallbackQs = new URLSearchParams({
+        select: "*",
+        email: `ilike.${cleanEmail}`,
+        order: "created_at.desc",
+        limit: "25",
+      });
+      return sbFetch<SbBookingRow[]>(`bookings?${fallbackQs.toString()}`);
+    });
+    return (rows ?? []).map(mapSbBooking);
+  }
+  return memBookings
+    .filter((b) => b.accountId === accountId || b.email.trim().toLowerCase() === cleanEmail)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+async function syncAndSerializeAccount(acc: AthleteAccountRecord): Promise<PublicAthleteAccount> {
+  const bookings = await fetchBookingsForAccountIdentity(acc.id, acc.email);
+  const paidBooking = bookings.find((b) => isBookingEntitled(b));
+
+  if (!acc.hasPaidAccess && paidBooking) {
+    const nowIso = new Date().toISOString();
+    acc.hasPaidAccess = true;
+    acc.paidProgramId = paidBooking.programId;
+    acc.paidAt = paidBooking.paidAt ?? nowIso;
+    acc.updatedAt = nowIso;
+    if (getSupabaseConfig()) {
+      const qs = new URLSearchParams({ id: `eq.${acc.id}` });
+      await sbFetch(`athlete_accounts?${qs.toString()}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          has_paid_access: true,
+          paid_program_id: acc.paidProgramId,
+          paid_at: acc.paidAt,
+          updated_at: nowIso,
+        }),
+      }).catch(() => {});
+    }
+  }
+
+  const pendingBooking =
+    !acc.hasPaidAccess
+      ? bookings.find(
+          (b) =>
+            (b.status === "PENDING_VERIFICATION" || b.status === "PENDING_PAYMENT") &&
+            !isPendingBookingExpired(b)
+        ) ?? null
+      : null;
+
+  return toPublicAccount(
+    acc,
+    pendingBooking
+      ? {
+          bookingNumber: pendingBooking.bookingNumber,
+          paymentReference: pendingBooking.paymentReference,
+          paymentMethod: pendingBooking.paymentMethod,
+        }
+      : null
+  );
+}
+
+async function fetchAccountRowByEmail(email: string): Promise<AthleteAccountRecord | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ select: "*", email: `ilike.${cleanEmail}`, limit: "1" });
+    const rows = await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`);
+    return rows[0] ? mapSbAccount(rows[0]) : null;
+  }
+  return memAccounts.find((a) => a.email.trim().toLowerCase() === cleanEmail) ?? null;
+}
+
+async function fetchAccountRowById(id: string): Promise<AthleteAccountRecord | null> {
+  const cleanId = id.trim();
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ select: "*", id: `eq.${cleanId}`, limit: "1" });
+    const rows = await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`);
+    return rows[0] ? mapSbAccount(rows[0]) : null;
+  }
+  return memAccounts.find((a) => a.id === cleanId) ?? null;
+}
+
+export async function createAthleteAccount(
+  input: ValidatedRegisterInput & { passwordHash: string }
+): Promise<{ ok: true; account: PublicAthleteAccount } | { ok: false; status: number; error: string }> {
+  const existing = await fetchAccountRowByEmail(input.email);
+  if (existing) {
+    return {
+      ok: false,
+      status: 409,
+      error: "An account with this email already exists. Sign in instead.",
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const consentIso = input.privacyConsent ? nowIso : null;
+
+  let created: AthleteAccountRecord;
+  if (getSupabaseConfig()) {
+    const rows = await sbFetch<SbAthleteAccountRow[]>("athlete_accounts", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        email: input.email.toLowerCase(),
+        password_hash: input.passwordHash,
+        full_name: input.fullName,
+        age: input.age,
+        phone: input.phone,
+        guardian_consent: input.guardianConsent,
+        guardian_name: input.guardianName,
+        guardian_phone: input.guardianPhone,
+        consent_accepted_at: consentIso,
+        has_paid_access: false,
+        training_state: {},
+        recovery_state: {},
+      }),
+    });
+    if (!rows[0]) {
+      throw new Error("Could not create athlete account.");
+    }
+    created = mapSbAccount(rows[0]);
+  } else {
+    created = {
+      id: `acc-${Date.now()}-${randomBytes(4).toString("hex")}`,
+      email: input.email.toLowerCase(),
+      passwordHash: input.passwordHash,
+      fullName: input.fullName,
+      age: input.age,
+      phone: input.phone,
+      guardianConsent: input.guardianConsent,
+      guardianName: input.guardianName,
+      guardianPhone: input.guardianPhone,
+      consentAcceptedAt: consentIso,
+      hasPaidAccess: false,
+      paidProgramId: null,
+      paidAt: null,
+      resetOtpHash: null,
+      resetOtpExpiresAt: null,
+      resetOtpAttempts: 0,
+      resetOtpLockedUntil: null,
+      resetOtpSentAt: null,
+      trainingState: {},
+      recoveryState: {},
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    memAccounts.unshift(created);
+  }
+
+  const synced = await syncAndSerializeAccount(created);
+  return { ok: true, account: synced };
+}
+
+export async function authenticateAthleteAccount(
+  email: string,
+  password: string
+): Promise<{ ok: true; account: PublicAthleteAccount } | { ok: false; status: number; error: string }> {
+  const row = await fetchAccountRowByEmail(email);
+  if (!row || !verifyPasswordScrypt(password, row.passwordHash)) {
+    return {
+      ok: false,
+      status: 401,
+      error: "Invalid email or password.",
+    };
+  }
+  const account = await syncAndSerializeAccount(row);
+  return { ok: true, account };
+}
+
+export async function getAthleteAccountById(accountId: string): Promise<PublicAthleteAccount | null> {
+  const row = await fetchAccountRowById(accountId);
+  if (!row) return null;
+  return syncAndSerializeAccount(row);
+}
+
+export async function requestAccountPasswordReset(
+  email: string
+): Promise<
+  | { ok: true; fullName: string; email: string; otpCode: string; expiresMinutes: number }
+  | { ok: false; status: number; error: string }
+> {
+  const row = await fetchAccountRowByEmail(email);
+  if (!row) {
+    return { ok: false, status: 404, error: "No matching account." };
+  }
+  const nowMs = Date.now();
+  const lockedUntilMs = row.resetOtpLockedUntil ? Date.parse(row.resetOtpLockedUntil) : 0;
+  if (lockedUntilMs > nowMs) {
+    const mins = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
+    return { ok: false, status: 429, error: `Password reset temporarily locked. Try again in ${mins} min.` };
+  }
+  const sentAtMs = row.resetOtpSentAt ? Date.parse(row.resetOtpSentAt) : 0;
+  if (sentAtMs > 0 && nowMs - sentAtMs < OTP_RESEND_COOLDOWN_MS) {
+    const waitSec = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - (nowMs - sentAtMs)) / 1000));
+    return { ok: false, status: 429, error: `Wait ${waitSec}s before requesting another reset code.` };
+  }
+
+  const otpCode = generateSixDigitOtp();
+  const otpHash = hashAccountResetOtp(row.email, otpCode);
+  if (!otpHash) {
+    return { ok: false, status: 500, error: "Reset code generation failed." };
+  }
+  const expiresAtIso = new Date(nowMs + 15 * 60 * 1000).toISOString();
+  const sentIso = new Date(nowMs).toISOString();
+
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${row.id}` });
+    await sbFetch(`athlete_accounts?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        reset_otp_hash: otpHash,
+        reset_otp_expires_at: expiresAtIso,
+        reset_otp_sent_at: sentIso,
+        reset_otp_attempts: 0,
+        reset_otp_locked_until: null,
+      }),
+    });
+  } else {
+    row.resetOtpHash = otpHash;
+    row.resetOtpExpiresAt = expiresAtIso;
+    row.resetOtpSentAt = sentIso;
+    row.resetOtpAttempts = 0;
+    row.resetOtpLockedUntil = null;
+  }
+
+  return {
+    ok: true,
+    fullName: row.fullName,
+    email: row.email,
+    otpCode,
+    expiresMinutes: 15,
+  };
+}
+
+export async function verifyAndResetAccountPassword(
+  email: string,
+  otpCode: string,
+  nextPasswordHash: string
+): Promise<{ ok: true; account: PublicAthleteAccount } | { ok: false; status: number; error: string }> {
+  const row = await fetchAccountRowByEmail(email);
+  if (!row) {
+    return { ok: false, status: 401, error: "Invalid email or verification code." };
+  }
+
+  const nowMs = Date.now();
+  const lockedUntilMs = row.resetOtpLockedUntil ? Date.parse(row.resetOtpLockedUntil) : 0;
+  if (lockedUntilMs > nowMs) {
+    const mins = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
+    return { ok: false, status: 429, error: `Too many failed codes. Try again in ${mins} min.` };
+  }
+
+  const expMs = row.resetOtpExpiresAt ? Date.parse(row.resetOtpExpiresAt) : 0;
+  if (!row.resetOtpHash || expMs < nowMs) {
+    return { ok: false, status: 401, error: "Reset code expired or missing. Request a new code." };
+  }
+
+  if (!verifyAccountResetOtpHash(row.email, otpCode, row.resetOtpHash)) {
+    const attempts = row.resetOtpAttempts + 1;
+    const lockedIso = attempts >= MAX_PORTAL_FAILED_ATTEMPTS ? new Date(nowMs + PORTAL_LOCKOUT_MS).toISOString() : null;
+    if (getSupabaseConfig()) {
+      const qs = new URLSearchParams({ id: `eq.${row.id}` });
+      await sbFetch(`athlete_accounts?${qs.toString()}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          reset_otp_attempts: attempts,
+          reset_otp_locked_until: lockedIso,
+        }),
+      });
+    } else {
+      row.resetOtpAttempts = attempts;
+      row.resetOtpLockedUntil = lockedIso;
+    }
+    return { ok: false, status: 401, error: "Invalid or expired reset verification code." };
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${row.id}` });
+    await sbFetch(`athlete_accounts?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        password_hash: nextPasswordHash,
+        reset_otp_hash: null,
+        reset_otp_expires_at: null,
+        reset_otp_attempts: 0,
+        reset_otp_locked_until: null,
+        updated_at: nowIso,
+      }),
+    });
+  } else {
+    row.passwordHash = nextPasswordHash;
+    row.resetOtpHash = null;
+    row.resetOtpExpiresAt = null;
+    row.resetOtpAttempts = 0;
+    row.resetOtpLockedUntil = null;
+    row.updatedAt = nowIso;
+  }
+
+  return { ok: true, account: await syncAndSerializeAccount(row) };
+}
+
+export async function grantAccountPaidAccessByBooking(booking: BookingRecord): Promise<void> {
+  if (!isBookingEntitled(booking)) return;
+  const paidIso = booking.paidAt || new Date().toISOString();
+
+  if (getSupabaseConfig()) {
+    const cleanEmail = booking.email.trim().toLowerCase().replace(/"/g, "");
+    const qs = new URLSearchParams(
+      booking.accountId
+        ? { or: `(id.eq.${booking.accountId},email.ilike."${cleanEmail}")` }
+        : { email: `ilike.${cleanEmail}` }
+    );
+    await sbFetch(`athlete_accounts?${qs.toString()}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        has_paid_access: true,
+        paid_program_id: booking.programId,
+        paid_at: paidIso,
+        updated_at: new Date().toISOString(),
+      }),
+    }).catch(() => {});
+    return;
+  }
+
+  const cleanEmail = booking.email.trim().toLowerCase();
+  for (const acc of memAccounts) {
+    if (acc.id === booking.accountId || acc.email.trim().toLowerCase() === cleanEmail) {
+      acc.hasPaidAccess = true;
+      acc.paidProgramId = booking.programId;
+      acc.paidAt = paidIso;
+      acc.updatedAt = new Date().toISOString();
+    }
+  }
+}
+
+export async function getAccountAppData(accountId: string): Promise<
+  | {
+      ok: true;
+      account: PublicAthleteAccount;
+      booking: BookingRecord | null;
+      jumpLogs: JumpLogRecord[];
+      videoSubmissions: VideoSubmissionRecord[];
+    }
+  | { ok: false; status: number; error: string; account?: PublicAthleteAccount }
+> {
+  const row = await fetchAccountRowById(accountId);
+  if (!row) {
+    return { ok: false, status: 401, error: "Account session expired. Sign in again." };
+  }
+  const account = await syncAndSerializeAccount(row);
+  if (!account.hasPaidAccess) {
+    return {
+      ok: false,
+      status: 403,
+      error: "One-time payment required to access the training program.",
+      account,
+    };
+  }
+
+  const bookings = await fetchBookingsForAccountIdentity(row.id, row.email);
+  const primaryBooking = bookings.find((b) => isBookingEntitled(b)) ?? bookings[0] ?? null;
+  if (!primaryBooking) {
+    return {
+      ok: true,
+      account,
+      booking: null,
+      jumpLogs: [],
+      videoSubmissions: [],
+    };
+  }
+
+  const portalData = await getPortalDataByBookingNumber(primaryBooking.bookingNumber);
+  return {
+    ok: true,
+    account,
+    booking: portalData?.booking ?? primaryBooking,
+    jumpLogs: portalData?.jumpLogs ?? [],
+    videoSubmissions: portalData?.videoSubmissions ?? [],
+  };
+}
+
+export async function syncAccountOfflineState(
+  accountId: string,
+  patch: {
+    trainingState?: Record<string, unknown>;
+    recoveryState?: Record<string, unknown>;
+  }
+): Promise<
+  | { ok: true; account: PublicAthleteAccount }
+  | { ok: false; status: number; error: string }
+> {
+  const row = await fetchAccountRowById(accountId);
+  if (!row) {
+    return { ok: false, status: 401, error: "Sign in before syncing workouts." };
+  }
+  const checked = await syncAndSerializeAccount(row);
+  if (!checked.hasPaidAccess) {
+    return {
+      ok: false,
+      status: 403,
+      error: "One-time payment required to access the training program.",
+    };
+  }
+
+  const nextTraining = patch.trainingState ? { ...row.trainingState, ...patch.trainingState } : row.trainingState;
+  const nextRecovery = patch.recoveryState ? { ...row.recoveryState, ...patch.recoveryState } : row.recoveryState;
+  const nowIso = new Date().toISOString();
+
+  if (getSupabaseConfig()) {
+    const qs = new URLSearchParams({ id: `eq.${row.id}` });
+    const updatedRows = await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`, {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        training_state: nextTraining,
+        recovery_state: nextRecovery,
+        updated_at: nowIso,
+      }),
+    });
+    const finalRow = updatedRows[0] ? mapSbAccount(updatedRows[0]) : { ...row, trainingState: nextTraining, recoveryState: nextRecovery, updatedAt: nowIso };
+    return { ok: true, account: await syncAndSerializeAccount(finalRow) };
+  }
+
+  row.trainingState = nextTraining;
+  row.recoveryState = nextRecovery;
+  row.updatedAt = nowIso;
+  return { ok: true, account: await syncAndSerializeAccount(row) };
+}
+

@@ -1,14 +1,14 @@
 {
-  "title": "FA Zone · Vertical Jump Training & Court Rentals (North Caloocan)",
-  "description": "Vertical jump assessments, rim-attack coaching, 8-week jump training, and basketball & pickleball court rentals inside Thunderbird, North Caloocan.",
+  "title": "FA Zone · Jump Performance System & Training App",
+  "description": "3-Tier vertical jump training (Beginner, Intermediate & Advanced), offline 60fps motion demos, camera Jump & RSI Analyzer, and sleep & nutrition recovery plans.",
   "robots": {
     "index": true
   },
   "icons": {
-    "icon": "/.figma/make/favicon.png"
+    "icon": "/favicon.svg"
   },
   "openGraph": {
-    "image": "/.figma/make/social-image.png"
+    "image": "/icon-512.png"
   },
   "accessibility": {
     "addBypassLinks": false,

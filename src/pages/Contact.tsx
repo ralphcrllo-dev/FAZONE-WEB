@@ -3,11 +3,11 @@ import { MAX_ATHLETE_AGE, MIN_ATHLETE_AGE } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
 import TurnstileWidget from "../components/TurnstileWidget";
 import { BUSINESS, FACEBOOK_URL, MESSENGER_URL } from "../config";
-import { BOOKING_PROGRAMS, SOURCE_CHANNELS, type SourceChannelId } from "../data";
+import { BOOKING_PROGRAMS, FLAGSHIP_PROGRAM, SOURCE_CHANNELS, type SourceChannelId } from "../data";
 import { createInquiryOnServer } from "../lib/api";
 import type { Route } from "../router";
 
-const DEFAULT_INTEREST = BOOKING_PROGRAMS[0]?.name ?? "Vertical Jump & Reach Assessment";
+const DEFAULT_INTEREST = FLAGSHIP_PROGRAM.name ?? BOOKING_PROGRAMS[0]?.name ?? "FA Zone Jump Performance System";
 
 function normalizePhDigits(raw: string): string {
   const digits = raw.replace(/\D/g, "");
@@ -365,9 +365,9 @@ export default function Contact({
                 <button
                   type="button"
                   className="fa-btn fa-btn--primary fa-btn--small"
-                  onClick={() => go("book", `src=${savedInquiry.sourceChannel}`)}
+                  onClick={() => go("enroll", `src=${savedInquiry.sourceChannel}`)}
                 >
-                  Book session now
+                  Enroll now
                 </button>
               </div>
             </div>

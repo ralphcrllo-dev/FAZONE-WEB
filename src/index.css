@@ -227,8 +227,7 @@ img {
 }
 
 .hero-image,
-.hero-scrim,
-.hero-grid {
+.hero-scrim {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -245,15 +244,6 @@ img {
   background:
     linear-gradient(90deg, var(--fa-black) 10%, var(--fa-black-heavy) 48%, rgba(10, 10, 10, 0.68) 100%),
     linear-gradient(0deg, var(--fa-black) 4%, transparent 38%);
-}
-
-.hero-grid {
-  opacity: 0.08;
-  background-image:
-    linear-gradient(var(--fa-border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--fa-border) 1px, transparent 1px);
-  background-size: 4rem 4rem;
-  mask-image: linear-gradient(to right, black, transparent 70%);
 }
 
 .hero-inner {
@@ -830,7 +820,7 @@ blockquote {
   align-items: center;
 }
 
-/* Flat architectural grid alignment — no 3D perspective tilt */
+/* Flat architectural grid alignment - no 3D perspective tilt */
 .dashboard {
   min-width: 0;
   display: grid;
@@ -1409,10 +1399,6 @@ blockquote {
 }
 
 @media (max-width: 44rem) {
-  .site-header {
-    inset: var(--space-md);
-  }
-
   .brand-lockup--compact .brand-name,
   .header-cta {
     display: none !important;

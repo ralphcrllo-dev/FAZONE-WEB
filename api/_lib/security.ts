@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
 import {
   CASH_HOLD_ENABLED,
   DIGITAL_SLOT_LABEL,
@@ -22,8 +22,10 @@ import { buildCookieHeader, getClientIp, parseCookies, type ApiRequest } from ".
 
 export const ADMIN_COOKIE_NAME = "fa_zone_admin_session";
 export const PORTAL_COOKIE_NAME = "fa_zone_portal_session";
+export const ACCOUNT_COOKIE_NAME = "fa_zone_account_session";
 const ADMIN_SESSION_TTL_SEC = 8 * 60 * 60;
 const PORTAL_SESSION_TTL_SEC = 8 * 60 * 60;
+const ACCOUNT_SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const MAX_BOOKING_HORIZON_DAYS = 90;
 
 interface RateBucketEntry {
@@ -201,10 +203,49 @@ export function getSigningSecret(): string | null {
   return DEV_EPHEMERAL_SECRET;
 }
 
-function deriveScopedKey(scope: "admin" | "portal" | "ticket" | "otp"): Buffer | null {
+function deriveScopedKey(scope: "admin" | "portal" | "account" | "ticket" | "otp"): Buffer | null {
   const secret = getSigningSecret();
   if (!secret) return null;
   return createHmac("sha256", secret).update(`fa-zone-scope:${scope}`).digest();
+}
+
+export function hashPasswordScrypt(password: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const derived = scryptSync(password, salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPasswordScrypt(password: string, storedHash: string): boolean {
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  const salt = parts[1];
+  const hexKey = parts[2];
+  if (!salt || !hexKey || !/^[0-9a-f]+$/i.test(hexKey)) return false;
+  try {
+    const expected = Buffer.from(hexKey, "hex");
+    const actual = scryptSync(password, salt, expected.length);
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function hashAccountResetOtp(email: string, otpCode: string): string | null {
+  const key = deriveScopedKey("otp");
+  if (!key) return null;
+  const cleanEmail = email.trim().toLowerCase();
+  return createHmac("sha256", key).update(`reset:${cleanEmail}:${otpCode.trim()}`).digest("hex");
+}
+
+export function verifyAccountResetOtpHash(
+  email: string,
+  otpCode: string,
+  expectedHash: string | null | undefined
+): boolean {
+  if (!expectedHash) return false;
+  const actual = hashAccountResetOtp(email, otpCode);
+  if (!actual) return false;
+  return sha256Equal(actual, expectedHash);
 }
 
 function getPasswordEpoch(): string {
@@ -256,29 +297,42 @@ export function verifyPortalOtpHash(bookingNumber: string, otpCode: string, expe
   return sha256Equal(actual, expectedHash);
 }
 
-function getCookieName(base: string): string {
-  return isProductionRuntime() ? `__Host-${base}` : base;
+function shouldUseSecureCookie(req?: ApiRequest): boolean {
+  if (process.env.VERCEL === "1") return true;
+  if (req) {
+    const proto = req.headers["x-forwarded-proto"];
+    if (typeof proto === "string" && proto.toLowerCase().includes("https")) return true;
+    const host = typeof req.headers.host === "string" ? req.headers.host : "";
+    if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) return false;
+  }
+  return isProductionRuntime();
 }
 
-export function createPortalSessionCookie(bookingNumber: string): string | null {
+function getCookieName(base: string, req?: ApiRequest): string {
+  return shouldUseSecureCookie(req) ? `__Host-${base}` : base;
+}
+
+export function createPortalSessionCookie(bookingNumber: string, req?: ApiRequest): string | null {
   const key = deriveScopedKey("portal");
   if (!key) return null;
   const code = bookingNumber.trim().toUpperCase();
   const exp = Math.floor(Date.now() / 1000) + PORTAL_SESSION_TTL_SEC;
   const payload = `portal.${code}.${exp}`;
   const sig = createHmac("sha256", key).update(payload).digest("hex");
-  return buildCookieHeader(getCookieName(PORTAL_COOKIE_NAME), `${payload}.${sig}`, PORTAL_SESSION_TTL_SEC, isProductionRuntime());
+  const secure = shouldUseSecureCookie(req);
+  return buildCookieHeader(getCookieName(PORTAL_COOKIE_NAME, req), `${payload}.${sig}`, PORTAL_SESSION_TTL_SEC, secure);
 }
 
-export function clearPortalSessionCookie(): string {
-  return buildCookieHeader(getCookieName(PORTAL_COOKIE_NAME), "", 0, isProductionRuntime());
+export function clearPortalSessionCookie(req?: ApiRequest): string {
+  const secure = shouldUseSecureCookie(req);
+  return buildCookieHeader(getCookieName(PORTAL_COOKIE_NAME, req), "", 0, secure);
 }
 
 export function verifyPortalSessionCookie(req: ApiRequest): string | null {
   const key = deriveScopedKey("portal");
   if (!key) return null;
   const cookies = parseCookies(req);
-  const raw = cookies[getCookieName(PORTAL_COOKIE_NAME)] || cookies[PORTAL_COOKIE_NAME];
+  const raw = cookies[getCookieName(PORTAL_COOKIE_NAME, req)] || cookies[`__Host-${PORTAL_COOKIE_NAME}`] || cookies[PORTAL_COOKIE_NAME];
   if (!raw) return null;
   const parts = raw.split(".");
   if (parts.length !== 4) return null;
@@ -288,6 +342,39 @@ export function verifyPortalSessionCookie(req: ApiRequest): string | null {
   if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return null;
   const expectedSig = createHmac("sha256", key).update(`${role}.${code}.${expStr}`).digest("hex");
   return sha256Equal(sig, expectedSig) ? code.toUpperCase() : null;
+}
+
+export function createAccountSessionCookie(accountId: string, req?: ApiRequest): string | null {
+  const key = deriveScopedKey("account");
+  const cleanId = accountId.trim();
+  if (!key || !/^[a-zA-Z0-9_-]{6,64}$/.test(cleanId)) return null;
+  const exp = Math.floor(Date.now() / 1000) + ACCOUNT_SESSION_TTL_SEC;
+  const payload = `account.${cleanId}.${exp}`;
+  const sig = createHmac("sha256", key).update(payload).digest("hex");
+  const secure = shouldUseSecureCookie(req);
+  return buildCookieHeader(getCookieName(ACCOUNT_COOKIE_NAME, req), `${payload}.${sig}`, ACCOUNT_SESSION_TTL_SEC, secure);
+}
+
+export function clearAccountSessionCookie(req?: ApiRequest): string {
+  const secure = shouldUseSecureCookie(req);
+  return buildCookieHeader(getCookieName(ACCOUNT_COOKIE_NAME, req), "", 0, secure);
+}
+
+export function verifyAccountSessionCookie(req: ApiRequest): string | null {
+  const key = deriveScopedKey("account");
+  if (!key) return null;
+  const cookies = parseCookies(req);
+  const raw = cookies[getCookieName(ACCOUNT_COOKIE_NAME, req)] || cookies[`__Host-${ACCOUNT_COOKIE_NAME}`] || cookies[ACCOUNT_COOKIE_NAME];
+  if (!raw) return null;
+  const parts = raw.split(".");
+  if (parts.length !== 4) return null;
+  const [role, accountId, expStr, sig] = parts;
+  if (role !== "account" || !accountId || !expStr || !sig) return null;
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(accountId)) return null;
+  const exp = Number(expStr);
+  if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return null;
+  const expectedSig = createHmac("sha256", key).update(`${role}.${accountId}.${expStr}`).digest("hex");
+  return sha256Equal(sig, expectedSig) ? accountId : null;
 }
 
 export function isTurnstileRequired(): boolean {
@@ -315,25 +402,27 @@ export function verifyCoachPassword(candidate: string): { ok: true } | { ok: fal
   return { ok: true };
 }
 
-export function createAdminSessionCookie(): string | null {
+export function createAdminSessionCookie(req?: ApiRequest): string | null {
   const key = deriveScopedKey("admin");
   if (!key) return null;
   const exp = Math.floor(Date.now() / 1000) + ADMIN_SESSION_TTL_SEC;
   const epoch = getPasswordEpoch();
   const payload = `admin.${epoch}.${exp}`;
   const sig = createHmac("sha256", key).update(payload).digest("hex");
-  return buildCookieHeader(getCookieName(ADMIN_COOKIE_NAME), `${payload}.${sig}`, ADMIN_SESSION_TTL_SEC, isProductionRuntime());
+  const secure = shouldUseSecureCookie(req);
+  return buildCookieHeader(getCookieName(ADMIN_COOKIE_NAME, req), `${payload}.${sig}`, ADMIN_SESSION_TTL_SEC, secure);
 }
 
-export function clearAdminSessionCookie(): string {
-  return buildCookieHeader(getCookieName(ADMIN_COOKIE_NAME), "", 0, isProductionRuntime());
+export function clearAdminSessionCookie(req?: ApiRequest): string {
+  const secure = shouldUseSecureCookie(req);
+  return buildCookieHeader(getCookieName(ADMIN_COOKIE_NAME, req), "", 0, secure);
 }
 
 export function verifyAdminSession(req: ApiRequest): boolean {
   const key = deriveScopedKey("admin");
   if (!key) return false;
   const cookies = parseCookies(req);
-  const raw = cookies[getCookieName(ADMIN_COOKIE_NAME)] || cookies[ADMIN_COOKIE_NAME];
+  const raw = cookies[getCookieName(ADMIN_COOKIE_NAME, req)] || cookies[`__Host-${ADMIN_COOKIE_NAME}`] || cookies[ADMIN_COOKIE_NAME];
   if (!raw) return false;
   const parts = raw.split(".");
   if (parts.length !== 4) return false;
@@ -548,9 +637,9 @@ export function validateBookingBody(
     if (parsedHeight === null) {
       return { ok: false, error: "Enter height in cm between 100 and 240." };
     }
-    const parsedWeight = parseStrictNumber(body.weightKg, 20, 180);
+    const parsedWeight = parseStrictNumber(body.weightKg, 15, 200);
     if (parsedWeight === null) {
-      return { ok: false, error: "Enter weight in kg between 20 and 180." };
+      return { ok: false, error: "Enter weight in kg between 15 and 200." };
     }
     heightCm = parsedHeight;
     weightKg = parsedWeight;
@@ -683,4 +772,83 @@ export function pickCoachId(val: unknown): CoachId | null {
 
 export function pickPainTrackId(val: unknown): PainTrackId | null {
   return pickEnum(val, VALID_PAIN_TRACKS);
+}
+
+export interface ValidatedRegisterInput {
+  email: string;
+  password: string;
+  fullName: string;
+  age: number;
+  phone: string;
+  guardianConsent: boolean;
+  guardianName: string;
+  guardianPhone: string;
+  privacyConsent: boolean;
+}
+
+export function validateRegisterBody(body: Record<string, unknown>):
+  | { ok: true; value: ValidatedRegisterInput }
+  | { ok: false; error: string } {
+  const email = cleanText(body.email, 120).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    return { ok: false, error: "Enter a valid email address for your FA Zone account." };
+  }
+
+  const rawPassword = typeof body.password === "string" ? body.password : "";
+  if (rawPassword.length < 8 || rawPassword.length > 128) {
+    return { ok: false, error: "Password must be 8 to 128 characters long." };
+  }
+
+  const fullName = cleanText(body.fullName, 80);
+  if (fullName.length < 2) {
+    return { ok: false, error: "Enter your full name." };
+  }
+
+  const age = parseStrictInt(body.age, MIN_ATHLETE_AGE, MAX_ATHLETE_AGE);
+  if (age === null) {
+    return { ok: false, error: `Enter a valid age between ${MIN_ATHLETE_AGE} and ${MAX_ATHLETE_AGE}.` };
+  }
+
+  const phone = cleanText(body.phone, 24);
+  if (phone && !isValidPhMobile(phone)) {
+    return { ok: false, error: "Enter a valid Philippine mobile number or leave it blank." };
+  }
+
+  const guardianConsent = body.guardianConsent === true;
+  const guardianName = age < 18 ? cleanText(body.guardianName, 80) : "";
+  const guardianPhone = age < 18 ? cleanText(body.guardianPhone, 24) : "";
+
+  if (age < 18) {
+    if (!guardianConsent) {
+      return { ok: false, error: "Athletes under 18 require parent or legal guardian consent." };
+    }
+    if (guardianName.length < 2) {
+      return { ok: false, error: "Enter Parent or Legal Guardian full name for athletes under 18." };
+    }
+    if (!isValidPhMobile(guardianPhone)) {
+      return { ok: false, error: "Enter a valid Philippine mobile number for Parent or Legal Guardian." };
+    }
+  }
+
+  if (body.privacyConsent !== true) {
+    return {
+      ok: false,
+      error: "Confirm RA 10173 privacy consent and physical waiver agreement before creating an account.",
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      email,
+      password: rawPassword,
+      fullName,
+      age,
+      phone,
+      guardianConsent,
+      guardianName,
+      guardianPhone,
+      privacyConsent: true,
+    },
+  };
 }

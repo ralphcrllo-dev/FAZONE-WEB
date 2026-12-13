@@ -15,6 +15,7 @@ import {
   checkRateLimit,
   createTicketViewToken,
   validateBookingBody,
+  verifyAccountSessionCookie,
   verifyBotGuard,
 } from "./_lib/security.js";
 import {
@@ -119,7 +120,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   let createdBookingNumber: string | null = null;
   try {
-    const created = await createBookingRecord(validated.value, "paymongo");
+    const accountId = verifyAccountSessionCookie(req);
+    const created = await createBookingRecord(validated.value, "paymongo", accountId);
     if (!created.ok) {
       return sendJson(res, created.status, { error: created.error });
     }

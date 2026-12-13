@@ -1,89 +1,86 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export type Route =
   | "home"
-  | "book"
+  | "login"
+  | "register"
+  | "enroll"
   | "payment"
   | "success"
-  | "dashboard"
-  | "directory"
-  | "contact"
-  | "admin"
+  | "app"
   | "measure"
-  | "deficit";
+  | "deficit"
+  | "contact"
+  | "admin";
 
-const ROUTES: Route[] = [
+export const ROUTES: readonly Route[] = [
   "home",
-  "book",
+  "login",
+  "register",
+  "enroll",
   "payment",
   "success",
-  "dashboard",
-  "directory",
-  "contact",
-  "admin",
+  "app",
   "measure",
   "deficit",
+  "contact",
+  "admin",
 ];
 
-export interface HashParams {
-  src?: string;
-  program?: string;
-  coach?: string;
-  booking?: string;
-  token?: string;
-  gateway?: string;
-  cancelled?: string;
+export type HashParams = Record<string, string>;
+
+const LEGACY_ALIASES: Record<string, Route> = {
+  book: "enroll",
+  dashboard: "app",
+  portal: "app",
+  programs: "home",
+  directory: "home",
+};
+
+function readRouteAndParams(): { route: Route; params: HashParams } {
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const qIndex = raw.indexOf("?");
+  const slug = (qIndex >= 0 ? raw.slice(0, qIndex) : raw).split("/")[0]?.toLowerCase() ?? "";
+  const query = qIndex >= 0 ? raw.slice(qIndex + 1) : "";
+
+  const params: HashParams = {};
+  if (query) {
+    const sp = new URLSearchParams(query);
+    sp.forEach((v, k) => {
+      params[k] = v;
+    });
+  }
+
+  if (slug in LEGACY_ALIASES) {
+    return { route: LEGACY_ALIASES[slug]!, params };
+  }
+
+  const found = ROUTES.includes(slug as Route) ? (slug as Route) : "home";
+  return { route: found, params };
 }
 
-const parseRoute = (): Route => {
-  const withoutHash = window.location.hash.replace(/^#\/?/, "");
-  const routeSegment = withoutHash.split("?")[0] ?? "";
-  return (ROUTES as string[]).includes(routeSegment) ? (routeSegment as Route) : "home";
-};
+export function parseHashParams(): HashParams {
+  return readRouteAndParams().params;
+}
 
-export const parseHashParams = (): HashParams => {
-  const out: HashParams = {};
-  const parts = window.location.hash.split("?");
-  const searchPart = parts[1] || window.location.search.replace(/^\?/, "");
-  if (!searchPart) return out;
-  const params = new URLSearchParams(searchPart);
-  const src = params.get("src");
-  const program = params.get("program");
-  const coach = params.get("coach");
-  const booking = params.get("booking");
-  const token = params.get("token");
-  const gateway = params.get("gateway");
-  const cancelled = params.get("cancelled");
-  if (src) out.src = src;
-  if (program) out.program = program;
-  if (coach) out.coach = coach;
-  if (booking) out.booking = booking;
-  if (token) out.token = token;
-  if (gateway) out.gateway = gateway;
-  if (cancelled) out.cancelled = cancelled;
-  return out;
-};
-
-export function useRoute(): [Route, (r: Route, query?: string) => void] {
-  const [route, setRoute] = useState<Route>(parseRoute);
+export function useRoute() {
+  const [state, setState] = useState<{ route: Route; params: HashParams }>(() => readRouteAndParams());
 
   useEffect(() => {
-    const onChange = () => {
-      setRoute(parseRoute());
-      window.scrollTo({ top: 0, behavior: "instant" });
-    };
-    window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
+    const onHash = () => setState(readRouteAndParams());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  const go = (r: Route, query?: string) => {
-    const targetHash = r === "home" ? (query ? `/?${query}` : "/") : `/${r}${query ? `?${query}` : ""}`;
-    if (window.location.hash === `#${targetHash}` || (r === "home" && !query && !window.location.hash)) {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
+  const go = useCallback((next: Route, query?: string) => {
+    const hash = next === "home" && !query ? "#/" : `#/${next}${query ? `?${query}` : ""}`;
+    if (window.location.hash !== hash) {
+      window.location.hash = hash;
+    } else {
+      setState(readRouteAndParams());
     }
-    window.location.hash = targetHash;
-  };
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
 
-  return [route, go];
+  return { route: state.route, params: state.params, go };
 }

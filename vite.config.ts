@@ -1,6 +1,8 @@
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 
 import siteConfiguration from './.figma/make/site.json'
@@ -25,6 +27,7 @@ react(),
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
       faZoneLocalApiPlugin(),
+      faZoneSwPrecachePlugin(),
     ],
     resolve: {
       alias: {
@@ -396,7 +399,7 @@ function figmaMakeKitPlugin(options: { storiesGlob: string | string[] }): Plugin
 function faZoneLocalApiPlugin(): Plugin {
   const routes: Record<string, string> = {
     '/api/health': '/api/health.ts',
-    '/api/slots': '/api/slots.ts',
+    '/api/auth': '/api/auth.ts',
     '/api/bookings': '/api/bookings.ts',
     '/api/checkout': '/api/checkout.ts',
     '/api/paymongo-webhook': '/api/paymongo-webhook.ts',
@@ -405,58 +408,152 @@ function faZoneLocalApiPlugin(): Plugin {
     '/api/admin': '/api/admin.ts',
   }
 
+  let previewRoutesPromise: Promise<Record<string, Record<string, unknown>>> | null = null
+
+  const loadPreviewRoutes = () => {
+    if (!previewRoutesPromise) {
+      previewRoutesPromise = (async () => {
+        const esbuild = await import('esbuild')
+        const entries = Object.entries(routes)
+        const imports = entries
+          .map(([routePath, modPath], idx) => `import * as m${idx} from ${JSON.stringify('.' + modPath)};`)
+          .join('\n')
+        const mapLines = entries
+          .map(([routePath], idx) => `  ${JSON.stringify(routePath)}: m${idx},`)
+          .join('\n')
+        const virtualEntry = `${imports}\nexport const routeMap = {\n${mapLines}\n};\n`
+
+        const res = await esbuild.build({
+          stdin: {
+            contents: virtualEntry,
+            resolveDir: process.cwd(),
+            loader: 'ts',
+          },
+          bundle: true,
+          platform: 'node',
+          format: 'esm',
+          target: 'node22',
+          write: false,
+          logLevel: 'silent',
+        })
+        const outCode = res.outputFiles[0]?.text || ''
+        const dataUrl = `data:text/javascript;base64,${Buffer.from(outCode, 'utf8').toString('base64')}`
+        const imported = (await import(dataUrl)) as { routeMap: Record<string, Record<string, unknown>> }
+        return imported.routeMap
+      })()
+    }
+    return previewRoutesPromise
+  }
+
   return {
     name: 'fa-zone-local-api',
-    apply: 'serve',
     configureServer(server) {
-      server.middlewares.use(async (req, res, next) => {
-        const rawUrl = req.url || ''
-        const pathOnly = rawUrl.split('?')[0] || ''
-        const modulePath = routes[pathOnly]
-        if (!modulePath) return next()
+      attachApiMiddleware(server.middlewares, (m) => server.ssrLoadModule(m))
+    },
+    configurePreviewServer(server) {
+      attachApiMiddleware(server.middlewares, async (m) => {
+        const map = await loadPreviewRoutes()
+        const entry = Object.entries(routes).find(([, modPath]) => modPath === m)
+        return (entry ? map[entry[0]] : {}) ?? {}
+      })
+    },
+  }
 
-        try {
-          const mod = await server.ssrLoadModule(modulePath)
-          const handler = mod?.default as ((r: unknown, s: unknown) => Promise<void>) | undefined
-          if (typeof handler === 'function') {
-            await handler(req, res)
-            return
-          }
-          const postHandler = mod?.POST as ((request: Request) => Promise<Response>) | undefined
-          if (req.method === 'POST' && typeof postHandler === 'function') {
-            const chunks: Buffer[] = []
-            for await (const chunk of req) {
-              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-            }
-            const rawBody = Buffer.concat(chunks)
-            const headers = new Headers()
-            for (const [k, v] of Object.entries(req.headers)) {
-              if (typeof v === 'string') headers.set(k, v)
-              else if (Array.isArray(v)) headers.set(k, v.join(', '))
-            }
-            const webReq = new Request(`http://127.0.0.1${rawUrl || '/'}`, {
-              method: 'POST',
-              headers,
-              body: rawBody,
-            })
-            const webRes = await postHandler(webReq)
-            res.statusCode = webRes.status
-            webRes.headers.forEach((v, k) => res.setHeader(k, v))
-            res.end(await webRes.text())
-            return
-          }
-          res.statusCode = 500
-          res.end(JSON.stringify({ error: 'Invalid API handler.' }))
+  function attachApiMiddleware(
+    middlewares: { use: (fn: (req: any, res: any, next: () => void) => Promise<void>) => void },
+    loadMod: (modulePath: string) => Promise<Record<string, unknown>>
+  ) {
+    middlewares.use(async (req, res, next) => {
+      const rawUrl = req.url || ''
+      const pathOnly = rawUrl.split('?')[0] || ''
+      const modulePath = routes[pathOnly]
+      if (!modulePath) return next()
+
+      try {
+        const mod = await loadMod(modulePath)
+        const handler = mod?.default as ((r: unknown, s: unknown) => Promise<void>) | undefined
+        if (typeof handler === 'function') {
+          await handler(req, res)
           return
-        } catch (err) {
-          console.error('[fa-zone-local-api]', err)
-          if (!res.headersSent) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ error: 'Local API handler error.' }))
+        }
+        const postHandler = mod?.POST as ((request: Request) => Promise<Response>) | undefined
+        if (req.method === 'POST' && typeof postHandler === 'function') {
+          const chunks: Buffer[] = []
+          for await (const chunk of req) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+          }
+          const rawBody = Buffer.concat(chunks)
+          const headers = new Headers()
+          for (const [k, v] of Object.entries(req.headers)) {
+            if (typeof v === 'string') headers.set(k, v)
+            else if (Array.isArray(v)) headers.set(k, v.join(', '))
+          }
+          const webReq = new Request(`http://127.0.0.1${rawUrl || '/'}`, {
+            method: 'POST',
+            headers,
+            body: rawBody,
+          })
+          const webRes = await postHandler(webReq)
+          res.statusCode = webRes.status
+          webRes.headers.forEach((v, k) => res.setHeader(k, v))
+          res.end(await webRes.text())
+          return
+        }
+        res.statusCode = 500
+        res.end(JSON.stringify({ error: 'Invalid API handler.' }))
+        return
+      } catch (err) {
+        console.error('[fa-zone-local-api]', err)
+        if (!res.headersSent) {
+          res.statusCode = 500
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'Local API handler error.' }))
+        }
+      }
+    })
+  }
+}
+
+function faZoneSwPrecachePlugin(): Plugin {
+  let outDir = 'dist'
+  return {
+    name: 'fa-zone-sw-precache',
+    apply: 'build',
+    configResolved(cfg) {
+      outDir = cfg.build.outDir || 'dist'
+    },
+    writeBundle() {
+      const distRoot = path.resolve(process.cwd(), outDir)
+      const swPath = path.join(distRoot, 'sw.js')
+      if (!fs.existsSync(swPath)) return
+
+      const collected: string[] = ['/']
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const abs = path.join(dir, entry.name)
+          if (entry.isDirectory()) {
+            walk(abs)
+          } else {
+            const rel = `/${path.relative(distRoot, abs).replace(/\\/g, '/')}`
+            if (rel === '/sw.js' || rel.endsWith('.map')) continue
+            collected.push(rel)
           }
         }
-      })
+      }
+      walk(distRoot)
+
+      const deduped = Array.from(new Set(collected)).sort()
+      const buildHash = createHash('sha256').update(deduped.join('\n')).digest('hex').slice(0, 10)
+      let swSrc = fs.readFileSync(swPath, 'utf8')
+      swSrc = swSrc.replace(
+        /const CACHE_VERSION = "[^"]*";/,
+        `const CACHE_VERSION = "fazone-app-${buildHash}";`
+      )
+      swSrc = swSrc.replace(
+        /const PRECACHE_URLS = \[[\s\S]*?\];/,
+        `const PRECACHE_URLS = ${JSON.stringify(deduped, null, 2)};`
+      )
+      fs.writeFileSync(swPath, swSrc, 'utf8')
     },
   }
 }

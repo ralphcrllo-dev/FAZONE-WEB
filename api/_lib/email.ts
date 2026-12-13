@@ -307,10 +307,10 @@ export async function sendBookingCreatedEmails(booking: BookingRecord): Promise<
   const cfg = getEmailDeliveryConfig();
   if (!cfg.configured) return;
 
-  const portalUrl = `${getAppOrigin()}/#/dashboard`;
+  const portalUrl = `${getAppOrigin()}/#/app`;
   const prog = findCatalogProgram(booking.programId);
   const scheduleLine =
-    prog?.mode === "DIGITAL_PROGRAM" ? "Online Athlete Portal Access" : `${booking.date} at ${booking.time}`;
+    prog?.mode === "DIGITAL_PROGRAM" ? "Online & Offline App Access (All 3 Tiers)" : `${booking.date} at ${booking.time}`;
 
   if (cfg.canDeliverToCustomers && booking.email) {
     const subject = `FA Zone Booking Received: ${booking.bookingNumber}`;
@@ -339,7 +339,7 @@ export async function sendBookingCreatedEmails(booking: BookingRecord): Promise<
          <li><strong>Amount:</strong> ₱${booking.totalAmountPhp} (${escapeHtml(booking.paymentMethod.toUpperCase())})</li>
          <li><strong>Reference:</strong> ${escapeHtml(booking.paymentReference)}</li>
        </ul>
-       <p>Open <a href="${portalUrl}" style="color:#22c55e;">Athlete Portal</a> with this booking code once coaches confirm your transfer.</p>`
+       <p>Open <a href="${portalUrl}" style="color:#22c55e;">FA Zone Training App</a> and sign in with your account once coaches confirm your transfer.</p>`
     );
 
     await sendEmailMessage({ to: booking.email, subject, text, html }).catch(() => {});
@@ -382,36 +382,65 @@ export async function sendBookingPaidEmail(booking: BookingRecord): Promise<void
   const cfg = getEmailDeliveryConfig();
   if (!cfg.configured || !cfg.canDeliverToCustomers || !booking.email) return;
 
-  const portalUrl = `${getAppOrigin()}/#/dashboard`;
+  const portalUrl = `${getAppOrigin()}/#/app`;
   const prog = findCatalogProgram(booking.programId);
   const scheduleLine =
-    prog?.mode === "DIGITAL_PROGRAM" ? "Active Online Access" : `${booking.date} at ${booking.time}`;
+    prog?.mode === "DIGITAL_PROGRAM" ? "Unlocked Forever (Beginner, Intermediate & Advanced)" : `${booking.date} at ${booking.time}`;
 
-  const subject = `Confirmed! FA Zone Portal Unlocked (${booking.bookingNumber})`;
+  const subject = `Payment Confirmed! FA Zone App Unlocked (${booking.bookingNumber})`;
   const text = [
     `Hi ${booking.athleteName},`,
     ``,
-    `Your payment has been verified and your FA Zone booking is now PAID & CONFIRMED.`,
+    `Your payment is verified and your FA Zone Jump Performance System account access is now UNLOCKED.`,
     `Booking Code: ${booking.bookingNumber}`,
     `Program: ${booking.programName}`,
-    `Schedule: ${scheduleLine}`,
+    `Access: ${scheduleLine}`,
     ``,
-    `Sign in to your Athlete Portal at ${portalUrl} using your booking code and email.`,
+    `Sign in with your account email and password at ${portalUrl} to start workouts offline or online.`,
   ].join("\n");
 
   const html = renderEmailShell(
-    `Booking Confirmed (${booking.bookingNumber})`,
+    `App Unlocked (${booking.bookingNumber})`,
     `<p>Hi <strong>${escapeHtml(booking.athleteName)}</strong>,</p>
-     <p>Coaches verified your payment. Your full 8-Week Athlete Portal and session pass are now active.</p>
+     <p>Coaches verified your payment. Your account now unlocks Beginner, Intermediate, and Advanced jump workouts, Offline Motion Demos, Camera Jump &amp; RSI Analyzer, and Recovery Fueling.</p>
      <ul style="padding-left:18px;color:#f4f4f2;">
        <li><strong>Booking Code:</strong> <span style="font-family:monospace;color:#22c55e;">${escapeHtml(booking.bookingNumber)}</span></li>
        <li><strong>Program:</strong> ${escapeHtml(booking.programName)}</li>
-       <li><strong>Schedule:</strong> ${escapeHtml(scheduleLine)}</li>
+       <li><strong>Access:</strong> ${escapeHtml(scheduleLine)}</li>
      </ul>
-     <p><a href="${portalUrl}" style="display:inline-block;padding:10px 16px;background:#22c55e;color:#05130a;font-weight:700;text-decoration:none;border-radius:6px;">Open Athlete Portal</a></p>`
+     <p><a href="${portalUrl}" style="display:inline-block;padding:10px 16px;background:#22c55e;color:#05130a;font-weight:700;text-decoration:none;border-radius:6px;">Open FA Zone App</a></p>`
   );
 
   await sendEmailMessage({ to: booking.email, subject, text, html }).catch(() => {});
+}
+
+export async function sendAccountResetOtpEmail(params: {
+  fullName: string;
+  toEmail: string;
+  otpCode: string;
+  expiresMinutes: number;
+}): Promise<{ delivered: boolean; error?: string }> {
+  const subject = `FA Zone Password Reset Code: ${params.otpCode}`;
+  const text = [
+    `Hi ${params.fullName},`,
+    ``,
+    `Use this 6-digit verification code to reset your FA Zone account password: ${params.otpCode}`,
+    ``,
+    `This code expires in ${params.expiresMinutes} minutes and can only be used once.`,
+  ].join("\n");
+
+  const html = renderEmailShell(
+    `Password Reset Code`,
+    `<p>Hi <strong>${escapeHtml(params.fullName)}</strong>,</p>
+     <p>Enter this 6-digit code to reset your FA Zone account password:</p>
+     <div style="margin:16px 0;padding:14px 18px;background:#161816;border:1px solid #22c55e;border-radius:8px;font-family:monospace;font-size:28px;font-weight:700;letter-spacing:0.25em;color:#22c55e;text-align:center;">
+       ${escapeHtml(params.otpCode)}
+     </div>
+     <p style="font-size:13px;color:#8a8d89;">Expires in ${params.expiresMinutes} minutes. Ignore this email if you did not request a password reset.</p>`
+  );
+
+  const res = await sendEmailMessage({ to: params.toEmail, subject, text, html });
+  return res.delivered ? { delivered: true } : { delivered: false, error: res.error };
 }
 
 export async function sendPortalOtpEmail(params: {

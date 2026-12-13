@@ -14,6 +14,7 @@ import {
   checkRateLimit,
   createTicketViewToken,
   validateBookingBody,
+  verifyAccountSessionCookie,
   verifyBotGuard,
   verifyTicketViewToken,
 } from "./_lib/security.js";
@@ -170,7 +171,8 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
-    const created = await createBookingRecord(validated.value, "manual");
+    const accountId = verifyAccountSessionCookie(req);
+    const created = await createBookingRecord(validated.value, "manual", accountId);
     if (!created.ok) {
       return sendJson(res, created.status, { error: created.error });
     }

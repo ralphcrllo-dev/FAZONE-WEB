@@ -54,13 +54,7 @@ alter table public.inquiries
 -- Seed FA Zone Programs & Court Rentals
 insert into public.programs (id, name, mode, price_centavos, duration_label, max_capacity, included_gym_credits, lead_coach, is_active)
 values
-  ('assessment', 'Vertical Jump & Reach Assessment', 'FACILITY_SESSION', 50000, '60 min', 2, 1, 'flight', true),
-  ('training', 'First-Dunk & Rim Attack Clinic', 'FACILITY_SESSION', 120000, '90 min', 2, 1, 'ralph', true),
-  ('private', '1-on-1 Private Flight Coaching', 'FACILITY_SESSION', 200000, '60 min', 1, 1, 'chen', true),
-  ('digital', '8-Week Built-In Digital Jump Program', 'DIGITAL_PROGRAM', 149900, '8 Weeks Self-Paced', 99, 0, 'ralph', true),
-  ('hybrid', '8-Week Hybrid Flight Pass', 'HYBRID_PASS', 349900, '8 Weeks + 4 Gym Sessions', 2, 4, 'flight', true),
-  ('pickleball', 'Pickleball Court Rental', 'COURT_RENTAL', 30000, '60 min · 5–10 Players', 1, 0, 'flight', true),
-  ('halfcourt', 'Basketball Half-Court Rental', 'COURT_RENTAL', 30000, '60 min · Up to 8 Players (₱50/head walk-in)', 1, 0, 'ralph', true)
+  ('jump-foundation', 'FA Zone Jump Performance System', 'DIGITAL_PROGRAM', 49900, 'Beginner, Intermediate & Advanced (4 Wks/Tier)', 999, 0, 'flight', true)
 on conflict (id) do update set
   name = excluded.name,
   mode = excluded.mode,
@@ -74,5 +68,5 @@ on conflict (id) do update set
 -- Soft-deactivate any removed website offerings without breaking historical booking foreign keys
 update public.programs
 set is_active = false
-where id not in ('assessment', 'training', 'private', 'digital', 'hybrid', 'pickleball', 'halfcourt')
+where id not in ('jump-foundation')
   and is_active = true;

@@ -4,6 +4,7 @@ import { MESSENGER_URL, type CoachId, getCoachById } from "../config";
 import {
   analyzeJumpDeficit,
   DEFAULT_PAIN_TRACK,
+  FLAGSHIP_PROGRAM,
   getProgram,
   PAIN_TRACKS,
   peso,
@@ -261,14 +262,14 @@ export default function DeficitTest({
       ? "Stage 1: Heavy Isometrics"
       : "Stage 2: Tempo Strength + Controlled Plyos";
 
-  const recommendedProgramId: ProgramId = hasPain ? "hybrid" : baseAnalysis.recommendedProgramId;
+  const recommendedProgramId: ProgramId = baseAnalysis.recommendedProgramId;
   const recommendedCoachId: CoachId = hasPain
     ? painLocation === "achilles"
       ? "chen"
       : "flight"
     : baseAnalysis.recommendedCoachId;
 
-  const recommendedProgram = getProgram(recommendedProgramId) ?? getProgram("assessment")!;
+  const recommendedProgram = getProgram(recommendedProgramId) ?? FLAGSHIP_PROGRAM;
   const recommendedCoach = getCoachById(recommendedCoachId);
 
   return (
@@ -901,9 +902,14 @@ export default function DeficitTest({
                 <span className="diag-kicker" style={{ margin: 0 }}>
                   #1 LIMITING FACTOR · {formatOrdinal(baseAnalysis.percentileRank)} PERCENTILE
                 </span>
-                <span className="diag-badge">
-                  Prescribed Coach: {recommendedCoach.name}
-                </span>
+                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <span className="diag-badge">
+                    Recommended Level: {baseAnalysis.recommendedTier.toUpperCase()}
+                  </span>
+                  <span className="diag-badge">
+                    Prescribed Coach: {recommendedCoach.name}
+                  </span>
+                </div>
               </div>
 
               <h2 style={{ margin: "0.4rem 0 0.5rem", fontSize: "1.4rem", fontWeight: 700 }}>

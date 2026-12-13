@@ -75,7 +75,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     if (!check.ok) {
       return sendJson(res, check.status, { error: check.error });
     }
-    const cookie = createAdminSessionCookie();
+    const cookie = createAdminSessionCookie(req);
     if (!cookie) {
       return sendJson(res, 503, { error: "SESSION_SIGNING_SECRET missing in server environment." });
     }
@@ -84,7 +84,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   if (action === "logout") {
-    return sendJson(res, 200, { authenticated: false }, { "Set-Cookie": clearAdminSessionCookie() });
+    return sendJson(res, 200, { authenticated: false }, { "Set-Cookie": clearAdminSessionCookie(req) });
   }
 
   // Every state-changing admin action requires a valid signed HTTP-only cookie

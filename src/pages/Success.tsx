@@ -110,11 +110,11 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
             Reserve a session or open the Athlete Portal using your ticket code and registered email.
           </p>
           <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", justifyContent: "center" }}>
-            <button type="button" className="fa-btn fa-btn--primary" onClick={() => go("book")}>
-              Book session
+            <button type="button" className="fa-btn fa-btn--primary" onClick={() => go("enroll")}>
+              Enroll online (₱499)
             </button>
-            <button type="button" className="fa-btn fa-btn--ghost" onClick={() => go("dashboard")}>
-              Athlete Portal login
+            <button type="button" className="fa-btn fa-btn--ghost" onClick={() => go("app")}>
+              Open Training App
             </button>
           </div>
         </div>
@@ -319,16 +319,16 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
             </a>
           )}
           {isReleased ? (
-            <button type="button" className="fa-btn fa-btn--primary cta-button" onClick={() => go("book")}>
-              Book a new slot
+            <button type="button" className="fa-btn fa-btn--primary cta-button" onClick={() => go("enroll")}>
+              Start a new checkout
             </button>
           ) : (
             <button
               type="button"
               className={!isConfirmed ? "fa-btn fa-btn--ghost" : "fa-btn fa-btn--primary cta-button"}
-              onClick={() => go("dashboard")}
+              onClick={() => go("app")}
             >
-              {isCourtRental ? "Open Court Pass & Portal" : "Open Athlete Portal"}
+              {isConfirmed ? "Open FA Zone App" : "Check Account Unlock Status"}
             </button>
           )}
           <button type="button" className="fa-btn fa-btn--ghost" onClick={() => go("home")}>
