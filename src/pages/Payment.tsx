@@ -87,12 +87,15 @@ export default function Payment({
   const isDigitalOnly = program?.mode === "DIGITAL_PROGRAM";
   const isCourtRental = isCourtRentalMode(program?.mode);
 
-  // Cash hold is disabled across all offerings (100% online payment). Card stays hidden unless PayMongo is active.
+  // Cash hold is disabled across all offerings (100% online payment).
+  // In manual mode, athletes pay through a single static QR Ph / InstaPay card (no method selector needed).
+  const isPaymongoOnline = paymentMode === "paymongo";
   const availableMethods = PAY_METHODS.filter(
     (m) => m.id !== "cash" && !(paymentMode !== "paymongo" && m.id === "card")
   );
-  const activeMethodId: PayMethodId =
-    booking.method && availableMethods.some((m) => m.id === booking.method)
+  const activeMethodId: PayMethodId = !isPaymongoOnline
+    ? "qrph"
+    : booking.method && availableMethods.some((m) => m.id === booking.method)
       ? booking.method
       : "qrph";
 
@@ -103,6 +106,12 @@ export default function Payment({
     SOURCE_CHANNELS.find((c) => c.id === booking.athlete.sourceChannel) ?? DEFAULT_SOURCE_CHANNEL;
 
   useEffect(() => {
+    if (!isPaymongoOnline) {
+      if (booking.method !== "qrph") {
+        update({ method: "qrph" });
+      }
+      return;
+    }
     if (
       !booking.method ||
       booking.method === "cash" ||
@@ -110,7 +119,7 @@ export default function Payment({
     ) {
       update({ method: "qrph" });
     }
-  }, [booking.method, paymentMode, update]);
+  }, [booking.method, isPaymongoOnline, paymentMode, update]);
 
   // Require completed booking, profile, and affirmative RA 10173 + waiver consent before checkout
   const ageNum = Number(booking.athlete.age);
@@ -153,7 +162,6 @@ export default function Payment({
     );
   }
 
-  const isPaymongoOnline = paymentMode === "paymongo";
   const transferDetails =
     !isPaymongoOnline && method.id !== "card" && method.id !== "cash"
       ? getManualTransferDetails(method.id)
@@ -254,11 +262,12 @@ export default function Payment({
   const hasQrImage = Boolean(transferDetails?.imagePath) && !qrImageMissing;
 
   return (
-    <div className="flow">
+    <div className="flow" style={{ maxWidth: "68rem" }}>
       <div className="flow-inner">
         <button
           type="button"
           className="flow-back"
+          style={{ marginBottom: "0.75rem" }}
           onClick={() => {
             go("enroll");
           }}
@@ -278,7 +287,7 @@ export default function Payment({
             <Icon name="shield" size={16} />
             {paymentMode === "paymongo"
               ? "Verified PayMongo Checkout · Zero gateway surcharge on QR Ph, GCash, Maya, and Philippine bank transfers."
-              : "100% online payment · Zero surcharge on QR Ph, GCash, Maya, and InstaPay or PESONet bank transfers."}
+              : "Scan once via GCash, Maya, BPI, UnionBank, BDO, or GoTyme · Zero transfer surcharge."}
           </p>
         </div>
 
@@ -301,60 +310,62 @@ export default function Payment({
 
         <div className="pay-layout">
           <div className="pay-col">
-            <div className="pay-methods" role="radiogroup" aria-label="Payment method">
-              {availableMethods.map((m) => {
-                const badgeStyle = METHOD_BADGES[m.id];
-                const isSelected = method.id === m.id;
-                return (
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    key={m.id}
-                    className={`pay-method${isSelected ? " is-selected" : ""}`}
-                    onClick={() => {
-                      setSubmitError(null);
-                      update({ method: m.id });
-                    }}
-                  >
-                    <span
-                      className="pay-mark"
-                      style={{
-                        background: badgeStyle.bg,
-                        color: badgeStyle.fg,
-                        fontSize: "0.72rem",
-                        fontWeight: 700,
+            {isPaymongoOnline && (
+              <div className="pay-methods" role="radiogroup" aria-label="Payment method">
+                {availableMethods.map((m) => {
+                  const badgeStyle = METHOD_BADGES[m.id];
+                  const isSelected = method.id === m.id;
+                  return (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      key={m.id}
+                      className={`pay-method${isSelected ? " is-selected" : ""}`}
+                      onClick={() => {
+                        setSubmitError(null);
+                        update({ method: m.id });
                       }}
-                      aria-hidden="true"
                     >
-                      {badgeStyle.text}
-                    </span>
-                    <span className="pay-name">
-                      <span style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                        <strong>{m.name}</strong>
-                        {m.badge && (
-                          <em
-                            style={{
-                              fontStyle: "normal",
-                              fontSize: "0.72rem",
-                              fontWeight: 600,
-                              padding: "0.14rem 0.5rem",
-                              borderRadius: "var(--fa-radius-pill)",
-                              background: m.recommended ? "var(--fa-green)" : "var(--fa-surface-raised)",
-                              color: m.recommended ? "var(--fa-green-ink)" : "var(--fa-text-secondary)",
-                            }}
-                          >
-                            {m.badge}
-                          </em>
-                        )}
+                      <span
+                        className="pay-mark"
+                        style={{
+                          background: badgeStyle.bg,
+                          color: badgeStyle.fg,
+                          fontSize: "0.72rem",
+                          fontWeight: 700,
+                        }}
+                        aria-hidden="true"
+                      >
+                        {badgeStyle.text}
                       </span>
-                      <small>{m.hint}</small>
-                    </span>
-                    <i className="pay-radio" aria-hidden="true" />
-                  </button>
-                );
-              })}
-            </div>
+                      <span className="pay-name">
+                        <span style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                          <strong>{m.name}</strong>
+                          {m.badge && (
+                            <em
+                              style={{
+                                fontStyle: "normal",
+                                fontSize: "0.72rem",
+                                fontWeight: 600,
+                                padding: "0.14rem 0.5rem",
+                                borderRadius: "var(--fa-radius-pill)",
+                                background: m.recommended ? "var(--fa-green)" : "var(--fa-surface-raised)",
+                                color: m.recommended ? "var(--fa-green-ink)" : "var(--fa-text-secondary)",
+                              }}
+                            >
+                              {m.badge}
+                            </em>
+                          )}
+                        </span>
+                        <small>{m.hint}</small>
+                      </span>
+                      <i className="pay-radio" aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {isPaymongoOnline ? (
               <div
@@ -402,7 +413,7 @@ export default function Payment({
                 <div
                   style={{
                     display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 13.5rem), 1fr))",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 12.75rem), 1fr))",
                     gap: "1rem",
                     alignItems: "start",
                   }}
@@ -425,12 +436,12 @@ export default function Payment({
                         alt="FA Zone Official QR Ph Merchant Code"
                         onError={() => setQrImageMissing(true)}
                         style={{
-                          width: "12rem",
-                          height: "12rem",
+                          width: "10.5rem",
+                          height: "10.5rem",
                           objectFit: "contain",
                           borderRadius: "0.6rem",
                           background: "#ffffff",
-                          padding: "0.5rem",
+                          padding: "0.45rem",
                         }}
                       />
                     ) : (

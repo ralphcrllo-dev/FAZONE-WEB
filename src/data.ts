@@ -139,9 +139,9 @@ export const PAY_METHODS: PayMethod[] = [
     fixedFeePhp: 0,
     recommended: true,
     steps: [
-      "Scan the FA Zone QR Ph code or send to the verified account details below",
+      "Scan the FA Zone QR Ph code (or send manually to 09087097157 on GCash, Maya, or any bank/e-wallet)",
       "Save a screenshot of your confirmation and copy the Transaction Reference Number",
-      "Submit your reference below; coaches confirm payment and unlock your FA Zone account lifetime access",
+      "Enter your reference number here so coaches verify and unlock your FA Zone account lifetime access",
     ],
   },
   {

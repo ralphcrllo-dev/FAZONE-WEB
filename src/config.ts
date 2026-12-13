@@ -157,7 +157,7 @@ export function getManualTransferDetails(
     };
   }
   return {
-    channelLabel: "QR Ph (Any PH Bank or E-Wallet)",
+    channelLabel: "QR Ph (GCash, Maya, BPI, UnionBank, BDO, GoTyme)",
     accountName: defaultName,
     accountNumber: defaultNumber,
     imagePath: QR_CONFIG.imagePath,
