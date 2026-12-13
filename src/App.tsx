@@ -91,13 +91,15 @@ export default function App() {
             }}
           >
             <img
-              src="/assets/fa-zone-logo.jpg"
+              src="/assets/fa-zone-mark.png"
               alt="FA Zone Mark"
               className="brand-lockup__img"
             />
-            <div>
-              <strong>FA ZONE</strong>
-              <span>JUMP PERFORMANCE SYSTEM</span>
+            <div className="brand-lockup__text">
+              <strong className="brand-lockup__wordmark">
+                FA <em className="brand-lockup__accent">ZONE</em>
+              </strong>
+              <span className="brand-lockup__tagline">JUMP PERFORMANCE SYSTEM</span>
             </div>
           </a>
 
@@ -230,8 +232,27 @@ export default function App() {
         <footer className="site-footer">
           <div className="site-footer__inner">
             <div className="footer-brand">
-              <strong>FA ZONE · JUMP PERFORMANCE SYSTEM</strong>
-              <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.84rem" }}>
+              <a
+                href="#/"
+                className="brand-lockup brand-lockup--footer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  go("home");
+                }}
+              >
+                <img
+                  src="/assets/fa-zone-mark.png"
+                  alt="FA Zone Mark"
+                  className="brand-lockup__img"
+                />
+                <div className="brand-lockup__text">
+                  <strong className="brand-lockup__wordmark">
+                    FA <em className="brand-lockup__accent">ZONE</em>
+                  </strong>
+                  <span className="brand-lockup__tagline">JUMP PERFORMANCE SYSTEM</span>
+                </div>
+              </a>
+              <p className="muted" style={{ margin: "0.55rem 0 0", fontSize: "0.84rem" }}>
                 {BUSINESS.addressOneLine}
               </p>
             </div>
