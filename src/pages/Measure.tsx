@@ -205,7 +205,12 @@ export default function Measure({
         throw new Error("Rear camera capture requires HTTPS or a modern mobile browser.");
       }
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, frameRate: { ideal: fps } },
+        video: {
+          facingMode: { ideal: "environment" },
+          frameRate: { ideal: fps },
+          width: { ideal: 1080 },
+          height: { ideal: 1920 },
+        },
         audio: false,
       });
       streamRef.current = stream;
@@ -799,264 +804,253 @@ export default function Measure({
 
             {cameraError && <p className="field-error" style={{ margin: 0 }}>{cameraError}</p>}
 
-            {/* Video Stage + Floating Telemetry HUD Overlay (Matching Screenshots 2 & Image 2) */}
-            <div className="ja-stage">
-              {cameraActive ? (
-                <div className="ja-camera-live">
-                  <video ref={liveVideoRef} playsInline muted className="ja-video" />
-                  <div className="ja-camera-controls">
-                    <button
-                      type="button"
-                      className={`fa-btn ${isRecording ? "fa-btn--danger-ghost" : "fa-btn--primary"}`}
-                      onClick={toggleRecording}
-                    >
-                      {isRecording ? "Stop & Analyze Clip" : "Start Recording Jump"}
-                    </button>
-                  </div>
-                </div>
-              ) : videoUrl ? (
-                <video
-                  ref={videoRef}
-                  src={videoUrl}
-                  playsInline
-                  muted
-                  onEnded={() => setIsPlaying(false)}
-                  onLoadedMetadata={(e) => {
-                    const vid = e.currentTarget;
-                    const d = vid.duration;
-                    if (Number.isFinite(d) && d > 0) {
-                      setDurationSec(d);
-                    } else if (d === Infinity) {
-                      vid.currentTime = 1e7;
-                      vid.ontimeupdate = () => {
-                        vid.ontimeupdate = null;
-                        if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                          setDurationSec(vid.duration);
-                        }
-                        vid.currentTime = 0;
-                      };
-                    }
-                  }}
-                  onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
-                  className="ja-video"
-                />
-              ) : (
-                <div className="ja-demo-stage">
-                  <img
-                    src="/assets/photos/court.jpg"
-                    alt="FA Zone Jump Testing Floor"
-                    className="ja-demo-stage__bg"
-                  />
-                  <div className="ja-demo-stage__meta">
-                    <span className="ja-demo-pill">{sourceLabel}</span>
-                    <span className="ja-demo-phase">{demoPhaseLabel}</span>
-                  </div>
-                </div>
-              )}
-
-              {/* Floating Frosted Metrics HUD Over Bottom of Video Stage */}
-              {!cameraActive && (
-                <div className="ja-hud-overlay" aria-live="polite">
-                  {testKind === "vertical" ? (
-                    <div className="ja-hud-stack">
-                      <span className="ja-hud-label">JUMP HEIGHT</span>
-                      <div className="ja-hud-hero ja-hud-hero--vert">
-                        <strong>
-                          {activeUnit === "in"
-                            ? metrics.heightInches.toFixed(1)
-                            : metrics.heightCm.toFixed(1)}
-                        </strong>
-                        <span>{activeUnit === "in" ? "in" : "cm"}</span>
-                      </div>
-                      <div className="ja-hud-row">
-                        <div className="ja-hud-tile">
-                          <span>FLIGHT TIME</span>
-                          <strong>{flightMs} ms</strong>
-                        </div>
-                        {metrics.peakPowerW !== null && (
-                          <div className="ja-hud-tile">
-                            <span>PEAK POWER</span>
-                            <strong>{metrics.peakPowerW} W</strong>
-                          </div>
-                        )}
-                      </div>
+            {/* Large 9:16 Portrait Capture & Interactive Review Stage */}
+            <div className="ja-portrait-column">
+              <div className="ja-stage ja-stage--portrait">
+                {cameraActive ? (
+                  <div className="ja-camera-live">
+                    <video ref={liveVideoRef} playsInline muted className="ja-video ja-video--live" />
+                    <div className="ja-camera-controls">
+                      <button
+                        type="button"
+                        className={`fa-btn ${isRecording ? "fa-btn--danger-ghost" : "fa-btn--primary"}`}
+                        onClick={toggleRecording}
+                      >
+                        {isRecording ? "Stop & Analyze Clip" : "Start Recording Jump"}
+                      </button>
                     </div>
-                  ) : (
-                    <div className="ja-hud-stack">
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                        <span className="ja-hud-label">RSI</span>
-                        <span className="ja-hud-label">{boxDisplay(boxHeightCm)} box</span>
-                      </div>
-                      <div className="ja-hud-hero ja-hud-hero--rsi">
-                        <strong>{metrics.rsi !== null ? metrics.rsi.toFixed(2) : "—"}</strong>
-                      </div>
-                      <div className="ja-hud-row ja-hud-row--3">
-                        <div className="ja-hud-tile">
-                          <span>GROUND CONTACT</span>
-                          <strong>{metrics.gctMs !== null ? `${metrics.gctMs} ms` : "—"}</strong>
-                        </div>
-                        <div className="ja-hud-tile">
-                          <span>FLIGHT TIME</span>
-                          <strong>{flightMs} ms</strong>
-                        </div>
-                        <div className="ja-hud-tile">
-                          <span>JUMP HEIGHT</span>
+                  </div>
+                ) : videoUrl ? (
+                  <video
+                    ref={videoRef}
+                    src={videoUrl}
+                    playsInline
+                    muted
+                    onEnded={() => setIsPlaying(false)}
+                    onLoadedMetadata={(e) => {
+                      const vid = e.currentTarget;
+                      const d = vid.duration;
+                      if (Number.isFinite(d) && d > 0) {
+                        setDurationSec(d);
+                      } else if (d === Infinity) {
+                        vid.currentTime = 1e7;
+                        vid.ontimeupdate = () => {
+                          vid.ontimeupdate = null;
+                          if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                            setDurationSec(vid.duration);
+                          }
+                          vid.currentTime = 0;
+                        };
+                      }
+                    }}
+                    onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
+                    className="ja-video"
+                  />
+                ) : (
+                  <div className="ja-demo-stage">
+                    <img
+                      src="/assets/photos/court.jpg"
+                      alt="FA Zone Jump Testing Floor"
+                      className="ja-demo-stage__bg"
+                    />
+                  </div>
+                )}
+
+                {!cameraActive && (
+                  <div className="ja-stage-top-meta">
+                    <span className="ja-demo-pill">{sourceLabel}</span>
+                    {!videoUrl && <span className="ja-demo-phase">{demoPhaseLabel}</span>}
+                  </div>
+                )}
+
+                {/* Floating HUD + Compact Frame Scrubbing Dock Integrated Inside Portrait Frame */}
+                {!cameraActive && (
+                  <div className="ja-hud-overlay" aria-live="polite">
+                    {testKind === "vertical" ? (
+                      <div className="ja-hud-stack">
+                        <span className="ja-hud-label">JUMP HEIGHT</span>
+                        <div className="ja-hud-hero ja-hud-hero--vert">
                           <strong>
                             {activeUnit === "in"
-                              ? `${metrics.heightInches.toFixed(1)} in`
-                              : `${metrics.heightCm.toFixed(1)} cm`}
+                              ? metrics.heightInches.toFixed(1)
+                              : metrics.heightCm.toFixed(1)}
                           </strong>
+                          <span>{activeUnit === "in" ? "in" : "cm"}</span>
+                        </div>
+                        <div className="ja-hud-row">
+                          <div className="ja-hud-tile">
+                            <span>FLIGHT TIME</span>
+                            <strong>{flightMs} ms</strong>
+                          </div>
+                          {metrics.peakPowerW !== null && (
+                            <div className="ja-hud-tile">
+                              <span>PEAK POWER</span>
+                              <strong>{metrics.peakPowerW} W</strong>
+                            </div>
+                          )}
                         </div>
                       </div>
+                    ) : (
+                      <div className="ja-hud-stack">
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                          <span className="ja-hud-label">RSI</span>
+                          <span className="ja-hud-label">{boxDisplay(boxHeightCm)} box</span>
+                        </div>
+                        <div className="ja-hud-hero ja-hud-hero--rsi">
+                          <strong>{metrics.rsi !== null ? metrics.rsi.toFixed(2) : "—"}</strong>
+                        </div>
+                        <div className="ja-hud-row ja-hud-row--3">
+                          <div className="ja-hud-tile">
+                            <span>GROUND CONTACT</span>
+                            <strong>{metrics.gctMs !== null ? `${metrics.gctMs} ms` : "—"}</strong>
+                          </div>
+                          <div className="ja-hud-tile">
+                            <span>FLIGHT TIME</span>
+                            <strong>{flightMs} ms</strong>
+                          </div>
+                          <div className="ja-hud-tile">
+                            <span>JUMP HEIGHT</span>
+                            <strong>
+                              {activeUnit === "in"
+                                ? `${metrics.heightInches.toFixed(1)} in`
+                                : `${metrics.heightCm.toFixed(1)} cm`}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Slim In-Frame Scrub & Marker Controls */}
+                    <div className="ja-inline-scrub">
+                      <div className="ja-timeline-wrap">
+                        <div className="ja-marker-track" aria-hidden="true">
+                          {testKind === "rsi" && contactStartSec !== null && (
+                            <span
+                              className="ja-marker-pin ja-marker-pin--touch"
+                              style={{ left: pctAt(contactStartSec) }}
+                            />
+                          )}
+                          <span
+                            className="ja-marker-pin ja-marker-pin--takeoff"
+                            style={{ left: pctAt(takeoffSec) }}
+                          />
+                          <span
+                            className="ja-marker-pin ja-marker-pin--landing"
+                            style={{ left: pctAt(landingSec) }}
+                          />
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Frame timeline scrubber"
+                          min={0}
+                          max={durationSec}
+                          step={1 / Math.max(30, fps)}
+                          value={currentSec}
+                          onChange={(e) => seekTo(Number(e.target.value))}
+                          style={{ width: "100%", accentColor: testKind === "rsi" ? "#22c55e" : "#f97316" }}
+                        />
+                      </div>
+
+                      <div className="ja-inline-scrub__row">
+                        <span className="ja-frame-readout">
+                          f{currentFrame} · {currentSec.toFixed(3)}s
+                        </span>
+                        <div className="ja-step-btns">
+                          <button type="button" className="ja-micro-pill" onClick={() => stepFrame(-1)}>
+                            -1f
+                          </button>
+                          {videoUrl && (
+                            <button type="button" className="ja-micro-pill is-active" onClick={togglePlayback}>
+                              {isPlaying ? "Pause" : "Play"}
+                            </button>
+                          )}
+                          <button type="button" className="ja-micro-pill" onClick={() => stepFrame(1)}>
+                            +1f
+                          </button>
+                          {videoUrl && (
+                            <button
+                              type="button"
+                              className="ja-micro-pill is-active"
+                              disabled={detecting}
+                              onClick={runMotionAutoDetect}
+                            >
+                              {detecting ? "..." : "Auto"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="ja-inline-markers">
+                        {testKind === "rsi" && (
+                          <button
+                            type="button"
+                            className="ja-mark-chip is-touch"
+                            onClick={() => setContactStartSec(Math.round(currentSec * 1000) / 1000)}
+                          >
+                            <span>Contact</span>
+                            <strong>{contactStartSec !== null ? `${contactStartSec.toFixed(3)}s` : "--"}</strong>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="ja-mark-chip is-takeoff"
+                          onClick={() => setTakeoffSec(Math.round(currentSec * 1000) / 1000)}
+                        >
+                          <span>{testKind === "rsi" ? "Rebound" : "Takeoff"}</span>
+                          <strong>{takeoffSec.toFixed(3)}s</strong>
+                        </button>
+                        <button
+                          type="button"
+                          className="ja-mark-chip is-landing"
+                          onClick={() => setLandingSec(Math.round(currentSec * 1000) / 1000)}
+                        >
+                          <span>Landing</span>
+                          <strong>{landingSec.toFixed(3)}s</strong>
+                        </button>
+                      </div>
+
+                      {!hasValidMarkers && (
+                        <p className="field-error" style={{ margin: "0.2rem 0 0", fontSize: "0.74rem" }}>
+                          {testKind === "rsi"
+                            ? "Keep chronological order: Contact < Rebound < Landing."
+                            : "Landing timestamp must come after Takeoff."}
+                        </p>
+                      )}
                     </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Frame-Accurate Scrubber & Marker Controls */}
-            <div className="dcard ja-scrubber-card">
-              <div className="ja-frame-bar">
-                <span className="ja-frame-readout">
-                  Frame <strong>{currentFrame}</strong> · {currentSec.toFixed(3)}s{" "}
-                  <small className="muted">@ {fps}fps</small>
-                </span>
-                <div className="ja-step-btns">
-                  <button type="button" className="mini-pill" onClick={() => stepFrame(-5)}>
-                    -5f
-                  </button>
-                  <button type="button" className="mini-pill" onClick={() => stepFrame(-1)}>
-                    -1f
-                  </button>
-                  {videoUrl && (
-                    <button type="button" className="mini-pill is-active" onClick={togglePlayback}>
-                      {isPlaying ? "Pause" : "Play"}
-                    </button>
-                  )}
-                  <button type="button" className="mini-pill" onClick={() => stepFrame(1)}>
-                    +1f
-                  </button>
-                  <button type="button" className="mini-pill" onClick={() => stepFrame(5)}>
-                    +5f
-                  </button>
-                  {videoUrl && (
-                    <button
-                      type="button"
-                      className="mini-pill is-active"
-                      disabled={detecting}
-                      onClick={runMotionAutoDetect}
-                    >
-                      {detecting ? "Scanning..." : "Auto-Detect"}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="ja-timeline-wrap">
-                <div className="ja-marker-track" aria-hidden="true">
-                  {testKind === "rsi" && contactStartSec !== null && (
-                    <span
-                      className="ja-marker-pin ja-marker-pin--touch"
-                      style={{ left: pctAt(contactStartSec) }}
-                      title={`Box Touch: ${contactStartSec.toFixed(3)}s`}
-                    />
-                  )}
-                  <span
-                    className="ja-marker-pin ja-marker-pin--takeoff"
-                    style={{ left: pctAt(takeoffSec) }}
-                    title={`Takeoff: ${takeoffSec.toFixed(3)}s`}
-                  />
-                  <span
-                    className="ja-marker-pin ja-marker-pin--landing"
-                    style={{ left: pctAt(landingSec) }}
-                    title={`Landing: ${landingSec.toFixed(3)}s`}
-                  />
-                </div>
-                <input
-                  type="range"
-                  aria-label="Frame timeline scrubber"
-                  min={0}
-                  max={durationSec}
-                  step={1 / Math.max(30, fps)}
-                  value={currentSec}
-                  onChange={(e) => seekTo(Number(e.target.value))}
-                  style={{ width: "100%", accentColor: testKind === "rsi" ? "#22c55e" : "#f97316" }}
-                />
-              </div>
-
-              <div className="ja-marker-actions">
-                {testKind === "rsi" && (
-                  <button
-                    type="button"
-                    className="ja-mark-btn is-touch"
-                    onClick={() => setContactStartSec(Math.round(currentSec * 1000) / 1000)}
-                  >
-                    <span>Set Initial Contact</span>
-                    <strong>{contactStartSec !== null ? `${contactStartSec.toFixed(3)}s` : "Unset"}</strong>
-                  </button>
+                  </div>
                 )}
-                <button
-                  type="button"
-                  className="ja-mark-btn is-takeoff"
-                  onClick={() => setTakeoffSec(Math.round(currentSec * 1000) / 1000)}
-                >
-                  <span>{testKind === "rsi" ? "Set Rebound Takeoff" : "Set Takeoff"}</span>
-                  <strong>{takeoffSec.toFixed(3)}s</strong>
+              </div>
+
+              {/* Clean Discard & Save Row Directly Below Portrait Frame */}
+              <div className="ja-save-row">
+                <button type="button" className="fa-btn fa-btn--ghost" onClick={handleDiscard}>
+                  Discard
                 </button>
                 <button
                   type="button"
-                  className="ja-mark-btn is-landing"
-                  onClick={() => setLandingSec(Math.round(currentSec * 1000) / 1000)}
+                  className="fa-btn fa-btn--primary"
+                  disabled={!hasValidMarkers || saving}
+                  onClick={() => void handleSaveAttempt()}
                 >
-                  <span>Set Landing</span>
-                  <strong>{landingSec.toFixed(3)}s</strong>
+                  {saving ? "Saving..." : "Save"}
                 </button>
               </div>
 
-              {!hasValidMarkers && (
-                <p className="field-error" style={{ margin: 0 }}>
-                  {testKind === "rsi"
-                    ? "Keep markers in chronological order: Initial Contact < Rebound Takeoff < Final Landing."
-                    : "Landing timestamp must come after Takeoff timestamp."}
-                </p>
-              )}
-
-              {detectMsg && (
-                <p className="muted" style={{ margin: 0, fontSize: "0.8rem" }}>
-                  {detectMsg}
-                </p>
-              )}
-            </div>
-
-            {/* Bottom Discard & Save Action Row (Matching Screenshot 2) */}
-            <div className="ja-save-row">
-              <button type="button" className="fa-btn fa-btn--ghost" onClick={handleDiscard}>
-                Discard
-              </button>
-              <button
-                type="button"
-                className="fa-btn fa-btn--primary"
-                disabled={!hasValidMarkers || saving}
-                onClick={() => void handleSaveAttempt()}
-              >
-                {saving ? "Saving..." : "Save Attempt"}
-              </button>
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-              <button type="button" className="mini-pill" onClick={exportHudCard}>
-                <Icon name="download" size={14} /> Export HUD Card (PNG)
-              </button>
-              {saveFeedback && (
-                <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
-                  <span style={{ color: "var(--fa-green)", fontSize: "0.84rem", fontWeight: 600 }}>
-                    {saveFeedback}
-                  </span>
-                  <button type="button" className="mini-pill is-active" onClick={() => setTab("results")}>
-                    View Results →
-                  </button>
-                </div>
-              )}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+                <button type="button" className="mini-pill" onClick={exportHudCard}>
+                  <Icon name="download" size={14} /> Export HUD Card (PNG)
+                </button>
+                {saveFeedback && (
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <span style={{ color: "var(--fa-green)", fontSize: "0.82rem", fontWeight: 600 }}>
+                      {saveFeedback}
+                    </span>
+                    <button type="button" className="mini-pill is-active" onClick={() => setTab("results")}>
+                      View Results →
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             {cardUrl && (
