@@ -418,7 +418,7 @@ export default function WorkoutsView({
                 <p className="muted" style={{ margin: "0 0 0.5rem", fontSize: "0.84rem" }}>
                   <strong>Setup:</strong> {activeItem.variantSetup}
                 </p>
-                <strong style={{ fontSize: "0.82rem", color: "var(--fa-green)" }}>Coach Cues</strong>
+                <strong style={{ fontSize: "0.82rem", color: "var(--fa-green)" }}>Form Cues</strong>
                 <ul className="cues-list">
                   {activeItem.exercise.cues.map((c) => <li key={c}>{c}</li>)}
                 </ul>

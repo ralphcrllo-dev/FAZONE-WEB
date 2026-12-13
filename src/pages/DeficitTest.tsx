@@ -858,7 +858,7 @@ export default function DeficitTest({
                       <strong>RSI skipped</strong>
                     </div>
                     <div className="diag-skipped-box">
-                      No problem. We compute your deficit from your approach, standing, squat, and power clean numbers, then verify elastic bounce during your North Caloocan evaluation or through a Messenger video review.
+                      No problem. We compute your deficit from your approach, standing, squat, and power clean numbers, then verify elastic bounce during your online Jump &amp; RSI Analyzer test or through a Messenger video review.
                     </div>
                   </div>
                 </div>

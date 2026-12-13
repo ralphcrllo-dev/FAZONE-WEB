@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
-import { COACHES, type CoachId, getCoachById } from "../config";
 import {
   DIGITAL_SLOT_LABEL,
   peso,
@@ -34,7 +33,7 @@ const DEEP_LINKS: DeepLinkItem[] = [
     hashLink: "#/enroll?src=ig",
     channelNote: "Tags checkout source as Instagram.",
     autoReplyScript:
-      "Train your vertical with Coach Flight, Ralph & Chen on our dual online/offline app: #/enroll?src=ig",
+      "Train your vertical with the FA Zone 3-Tier Jump Performance System & offline app: #/enroll?src=ig",
   },
   {
     id: "dl-fb",
@@ -68,11 +67,9 @@ export default function Admin({
 
   const [adminTab, setAdminTab] = useState<AdminTab>("bookings");
   const [sourceFilter, setSourceFilter] = useState<"ALL" | SourceChannelId>("ALL");
-  const [coachFilter, setCoachFilter] = useState<"ALL" | CoachId>("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | BookingRecordStatus>("ALL");
 
   const [selectedBookingNo, setSelectedBookingNo] = useState("");
-  const [loggerCoachId, setLoggerCoachId] = useState<CoachId>("flight");
   const [loggerReachCm, setLoggerReachCm] = useState("233");
   const [loggerVertCm, setLoggerVertCm] = useState("74.0");
   const [loggerNote, setLoggerNote] = useState("");
@@ -92,7 +89,6 @@ export default function Admin({
           const first = res.bookings[0];
           if (first) {
             setSelectedBookingNo(first.bookingNumber);
-            setLoggerCoachId(first.coachId);
             setLoggerReachCm(String(first.standingReachCm));
           }
         }
@@ -119,11 +115,10 @@ export default function Admin({
       const first = res.bookings[0];
       if (first) {
         setSelectedBookingNo(first.bookingNumber);
-        setLoggerCoachId(first.coachId);
         setLoggerReachCm(String(first.standingReachCm));
       }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Invalid coach password.");
+      setAuthError(err instanceof Error ? err.message : "Invalid admin password.");
     } finally {
       setLoggingIn(false);
     }
@@ -137,7 +132,7 @@ export default function Admin({
   if (checkingSession) {
     return (
       <div className="page admin-page">
-        <p className="muted">Verifying coach session...</p>
+        <p className="muted">Verifying admin session...</p>
       </div>
     );
   }
@@ -146,7 +141,7 @@ export default function Admin({
     return (
       <div className="page admin-page" style={{ maxWidth: "32rem" }}>
         <header className="page-head">
-          <h1 className="page-title">Coach admin sign-in</h1>
+          <h1 className="page-title">Admin sign-in</h1>
           <p className="page-copy">
             Restricted access. Client phone numbers, payment references, and booking controls stay locked behind server authentication.
           </p>
@@ -154,12 +149,12 @@ export default function Admin({
 
         <form className="dcard" onSubmit={handleLogin} style={{ display: "grid", gap: "1rem", border: "1px solid var(--fa-border)" }}>
           <div className="field">
-            <label htmlFor="admin-password">Coach admin password</label>
+            <label htmlFor="admin-password">Admin password</label>
             <input
               id="admin-password"
               type="password"
               autoComplete="current-password"
-              placeholder="Enter coach admin password"
+              placeholder="Enter admin password"
               value={passwordInput}
               onChange={(e) => setPasswordInput(e.target.value)}
             />
@@ -171,7 +166,7 @@ export default function Admin({
           )}
           <button type="submit" className="fa-btn fa-btn--primary" disabled={loggingIn}>
             <Icon name="lock" size={16} />
-            {loggingIn ? "Signing in..." : "Sign in to Coach Console"}
+            {loggingIn ? "Signing in..." : "Sign in to Admin Console"}
           </button>
           <button type="button" className="fa-btn fa-btn--ghost fa-btn--small" onClick={() => go("home")}>
             Return home
@@ -193,7 +188,6 @@ export default function Admin({
 
   const filteredBookings = bookings.filter((b) => {
     if (sourceFilter !== "ALL" && b.sourceChannel !== sourceFilter) return false;
-    if (coachFilter !== "ALL" && b.coachId !== coachFilter) return false;
     if (statusFilter !== "ALL" && b.status !== statusFilter) return false;
     return true;
   });
@@ -207,7 +201,7 @@ export default function Admin({
       setSnapshot(updated);
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Coach admin operation failed.";
+      const msg = err instanceof Error ? err.message : "Admin operation failed.";
       if (/unauthorized|sign in again|not signed in|expired/i.test(msg)) {
         setAuthError(msg);
         setSnapshot(null);
@@ -224,7 +218,6 @@ export default function Admin({
     if (rec) {
       setLoggerReachCm(String(rec.standingReachCm));
       setLoggerVertCm(String(Math.max(40, Math.round(toCm(rec.currentVerticalIn || 28)))));
-      setLoggerCoachId(rec.coachId);
     }
   };
 
@@ -241,10 +234,9 @@ export default function Admin({
       bookingNumber: selectedBookingNo,
       verticalInches: vertIn,
       standingReachCm: reach,
-      coachId: loggerCoachId,
       coachNote:
         loggerNote.trim() ||
-        `Coach Vertec checkpoint by ${getCoachById(loggerCoachId).name}: reach ${reach} cm, jump ${cm.toFixed(1)} cm (${vertIn.toFixed(1)} in).`,
+        `Vertec checkpoint: reach ${reach} cm, jump ${cm.toFixed(1)} cm (${vertIn.toFixed(1)} in).`,
     });
     if (ok) {
       setLoggerNote("");
@@ -265,14 +257,14 @@ export default function Admin({
   };
 
   const exportCsv = () => {
-    const headers = ["BookingNumber", "Status", "Program", "Date", "Time", "Coach", "Athlete", "Phone", "Email", "AmountPHP", "Ref"];
+    const headers = ["BookingNumber", "Status", "Program", "Date", "Time", "Athlete", "Phone", "Email", "AmountPHP", "Ref"];
     const esc = (v: unknown) => {
       const raw = String(v ?? "");
       const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
       return `"${safe.replace(/"/g, '""')}"`;
     };
     const rows = filteredBookings.map((b) =>
-      [b.bookingNumber, b.status, b.programName, b.date, b.time, b.coachId, b.athleteName, b.phone, b.email, b.totalAmountPhp, b.paymentReference]
+      [b.bookingNumber, b.status, b.programName, b.date, b.time, b.athleteName, b.phone, b.email, b.totalAmountPhp, b.paymentReference]
         .map(esc)
         .join(",")
     );
@@ -291,7 +283,7 @@ export default function Admin({
       <header className="page-head" style={{ maxWidth: "100%", marginBottom: "1rem" }}>
         <div style={{ width: "100%", display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "1rem" }}>
           <div>
-            <h1 className="page-title">Coach admin console</h1>
+            <h1 className="page-title">Admin console</h1>
             <p className="muted" style={{ marginTop: "0.35rem", fontSize: "0.88rem" }}>
               Storage: {storageMode === "supabase" ? "Supabase PostgreSQL" : "Local Preview Memory"}
               {catalogSync?.status === "synced"
@@ -350,7 +342,7 @@ export default function Admin({
           <article className="dcard" style={{ padding: "1.1rem" }}>
             <p className="card-kicker" style={{ marginBottom: "0.25rem" }}>Confirmed revenue</p>
             <strong style={{ fontFamily: "var(--fa-mono)", fontSize: "1.8rem", color: "var(--fa-green)" }}>{peso(confirmedRevenuePhp)}</strong>
-            <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>Coaches verified</p>
+            <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>Payments verified</p>
           </article>
           <article className="dcard" style={{ padding: "1.1rem" }}>
             <p className="card-kicker" style={{ marginBottom: "0.25rem" }}>Pending verification</p>
@@ -367,7 +359,7 @@ export default function Admin({
         </div>
       </section>
 
-      <div role="tablist" aria-label="Coach admin sections" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBottom: "1.5rem" }}>
+      <div role="tablist" aria-label="Admin sections" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBottom: "1.5rem" }}>
         {[
           { id: "bookings" as const, label: "Bookings Queue", count: bookings.length },
           { id: "logger" as const, label: "Log Vertec Test", count: jumpLogs.length },
@@ -432,27 +424,6 @@ export default function Admin({
             </div>
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
-              <span className="muted" style={{ fontSize: "0.78rem", minWidth: "5rem" }}>Coach:</span>
-              <button
-                type="button"
-                className={`fa-btn fa-btn--small ${coachFilter === "ALL" ? "fa-btn--primary" : "fa-btn--ghost"}`}
-                onClick={() => setCoachFilter("ALL")}
-              >
-                All
-              </button>
-              {COACHES.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`fa-btn fa-btn--small ${coachFilter === c.id ? "fa-btn--primary" : "fa-btn--ghost"}`}
-                  onClick={() => setCoachFilter(c.id)}
-                >
-                  {c.name}
-                </button>
-              ))}
-            </div>
-
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
               <span className="muted" style={{ fontSize: "0.78rem", minWidth: "5rem" }}>Status:</span>
               {(["ALL", "PENDING_VERIFICATION", "PENDING_PAYMENT", "PAID_CONFIRMED", "CHECKED_IN", "CANCELLED", "EXPIRED"] as const).map((st) => (
                 <button
@@ -474,7 +445,6 @@ export default function Admin({
               </p>
             ) : (
               filteredBookings.map((b) => {
-                const coach = getCoachById(b.coachId);
                 const isDigitalBooking = b.time === DIGITAL_SLOT_LABEL || b.programId === "jump-foundation";
                 return (
                   <article
@@ -532,8 +502,8 @@ export default function Admin({
                         <strong style={{ display: "block" }}>{b.programName}</strong>
                         <span className="muted">
                           {isDigitalBooking
-                            ? `${DIGITAL_SLOT_LABEL} · ${coach.name}`
-                            : `${b.date} · ${b.time} · ${coach.name}`}
+                            ? DIGITAL_SLOT_LABEL
+                            : `${b.date} · ${b.time}`}
                         </span>
                       </div>
                       <div>
@@ -633,14 +603,6 @@ export default function Admin({
                     ))}
                   </select>
                 </div>
-                <div className="field">
-                  <label htmlFor="admin-coach-select">Evaluating coach</label>
-                  <select id="admin-coach-select" value={loggerCoachId} onChange={(e) => setLoggerCoachId(e.target.value as CoachId)}>
-                    {COACHES.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
-                  </select>
-                </div>
                 <div className="field-row">
                   <div className="field">
                     <label htmlFor="admin-reach-cm">Standing reach (cm)</label>
@@ -652,7 +614,7 @@ export default function Admin({
                   </div>
                 </div>
                 <div className="field">
-                  <label htmlFor="admin-logger-note">Coach note</label>
+                  <label htmlFor="admin-logger-note">Evaluation note</label>
                   <textarea id="admin-logger-note" rows={2} value={loggerNote} onChange={(e) => setLoggerNote(e.target.value)} />
                 </div>
                 <button type="submit" className="fa-btn fa-btn--primary">Save Vertec checkpoint</button>
@@ -679,7 +641,7 @@ export default function Admin({
                           color: log.coachVerified ? "var(--fa-green)" : "#fbbf24",
                         }}
                       >
-                        {log.coachVerified ? "Coach verified" : "Self-logged"}
+                        {log.coachVerified ? "Verified" : "Self-logged"}
                       </span>
                     </div>
                     <strong style={{ color: "var(--fa-green)", fontFamily: "var(--fa-mono)" }}>
@@ -740,7 +702,7 @@ export default function Admin({
                     })
                   }
                 >
-                  Save Coach Review ({vid.status})
+                  Save Review ({vid.status})
                 </button>
               </div>
             ))}

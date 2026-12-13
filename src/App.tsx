@@ -317,9 +317,6 @@ export default function App() {
                   <span className="brand-lockup__tagline">JUMP PERFORMANCE SYSTEM</span>
                 </div>
               </a>
-              <p className="muted" style={{ margin: "0.55rem 0 0", fontSize: "0.84rem" }}>
-                {BUSINESS.addressOneLine}
-              </p>
             </div>
 
             <div className="footer-links">

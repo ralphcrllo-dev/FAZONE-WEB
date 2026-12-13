@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
-import { BUSINESS, MESSENGER_URL } from "../config";
+import { MESSENGER_URL } from "../config";
 import {
   DEFAULT_SOURCE_CHANNEL,
   type BookingState,
@@ -310,7 +310,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
           <p className="ticket-note">
             {displayProgram.mode === "DIGITAL_PROGRAM"
               ? "Digital System Access: Open #/app and sign in with your registered email once payment verification completes."
-              : `Facility: ${BUSINESS.addressOneLine}. For court sessions, bring court shoes and water 15 minutes prior.`}
+              : "For scheduled sessions, bring court shoes and water 15 minutes prior."}
           </p>
         </div>
 

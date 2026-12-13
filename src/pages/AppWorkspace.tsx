@@ -377,13 +377,13 @@ export default function AppWorkspace({
                 : "Unlock the FA Zone Jump System"}
             </h1>
             <span className="inline-status-chip inline-status-chip--warn">
-              {account.pendingBookingNumber ? "Payment Pending Coach Verification" : "One-Time Unlock Required"}
+              {account.pendingBookingNumber ? "Payment Pending Verification" : "One-Time Unlock Required"}
             </span>
             <p className="muted" style={{ margin: 0, lineHeight: 1.55 }}>
               {account.pendingBookingNumber ? (
                 <>
                   Ticket <strong style={{ color: "var(--fa-green)", fontFamily: "var(--fa-mono)" }}>{account.pendingBookingNumber}</strong>{" "}
-                  (Ref: <strong style={{ fontFamily: "var(--fa-mono)" }}>{account.pendingPaymentRef}</strong>) is waiting for Coach Admin confirmation.
+                  (Ref: <strong style={{ fontFamily: "var(--fa-mono)" }}>{account.pendingPaymentRef}</strong>) is waiting for Admin confirmation.
                   Once confirmed, all workouts, Jump &amp; RSI Analyzer, and fueling plans unlock automatically.
                 </>
               ) : (
