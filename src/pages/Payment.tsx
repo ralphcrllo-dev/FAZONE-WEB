@@ -442,26 +442,38 @@ export default function Payment({
                         {transferDetails?.accountName ?? QR_CONFIG.accountName}
                       </strong>
                       {transferDetails?.accountNumber ? (
-                        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: "0.45rem" }}>
-                          <span
-                            style={{
-                              fontFamily: "var(--fa-mono)",
-                              fontSize: "0.92rem",
-                              color: "var(--fa-green)",
-                              overflowWrap: "anywhere",
-                            }}
-                          >
-                            {transferDetails.accountNumber}
-                          </span>
-                          <button
-                            type="button"
-                            className="fa-btn fa-btn--ghost fa-btn--small"
-                            onClick={() => copyAccountNumber(transferDetails.accountNumber)}
-                          >
-                            <Icon name="copy" size={14} />
-                            {copiedAccount ? "Copied" : "Copy account"}
-                          </button>
-                        </div>
+                        <>
+                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "center", gap: "0.45rem" }}>
+                            <span
+                              style={{
+                                fontFamily: "var(--fa-mono)",
+                                fontSize: "0.92rem",
+                                color: "var(--fa-green)",
+                                overflowWrap: "anywhere",
+                              }}
+                            >
+                              {transferDetails.accountNumber}
+                            </span>
+                            <button
+                              type="button"
+                              className="fa-btn fa-btn--ghost fa-btn--small"
+                              onClick={() => copyAccountNumber(transferDetails.accountNumber)}
+                            >
+                              <Icon name="copy" size={14} />
+                              {copiedAccount ? "Copied" : "Copy number"}
+                            </button>
+                          </div>
+                          {hasQrImage && (
+                            <p className="muted" style={{ margin: 0, fontSize: "0.78rem", lineHeight: 1.45 }}>
+                              If QR scanning does not work, manually send{" "}
+                              <strong style={{ color: "var(--fa-white)" }}>{peso(fees.total)}</strong> to{" "}
+                              <strong style={{ color: "var(--fa-white)", fontFamily: "var(--fa-mono)" }}>
+                                {transferDetails.accountNumber}
+                              </strong>{" "}
+                              on GCash, Maya, or any e-wallet.
+                            </p>
+                          )}
+                        </>
                       ) : (
                         <p className="muted" style={{ margin: 0, fontSize: "0.8rem", lineHeight: 1.5 }}>
                           Message our official Messenger page below for the active {transferDetails?.channelLabel || method.name} QR or account details before transferring.
