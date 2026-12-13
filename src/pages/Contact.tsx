@@ -4,7 +4,7 @@ import { Icon } from "../components/Icons";
 import TurnstileWidget from "../components/TurnstileWidget";
 import { BUSINESS, FACEBOOK_URL, MESSENGER_URL } from "../config";
 import { BOOKING_PROGRAMS, FLAGSHIP_PROGRAM, SOURCE_CHANNELS, type SourceChannelId } from "../data";
-import { createInquiryOnServer } from "../lib/api";
+import { createInquiryOnServer, isValidStrictClientEmail } from "../lib/api";
 import type { Route } from "../router";
 
 const DEFAULT_INTEREST = FLAGSHIP_PROGRAM.name ?? BOOKING_PROGRAMS[0]?.name ?? "FA Zone Jump Performance System";
@@ -103,7 +103,7 @@ export default function Contact({
         return;
       }
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(form.email.trim())) {
+    if (!isValidStrictClientEmail(form.email)) {
       setSubmitError("Enter a valid email address.");
       return;
     }
@@ -154,12 +154,9 @@ export default function Contact({
   return (
     <div className="page contact-page">
       <header className="page-head">
-        <p className="eyebrow">FA Zone North Caloocan · Athlete Inquiry</p>
-        <h1 className="page-title" style={{ textTransform: "none", fontSize: "clamp(1.85rem, 3.8vw, 2.75rem)" }}>
-          Ask our jump coaching team
-        </h1>
+        <h1 className="page-title">Contact FA Zone Support</h1>
         <p className="page-copy">
-          Message Coach Flight Albiso, Coach Ralph Carillo, and Coach Chen Mendoza for vertical assessments, tendon readiness, 1-on-1 training, or group clinic questions. All ages welcome.
+          Message our support team for vertical assessments, tendon readiness guidance, account activation, or training program questions. All ages welcome.
         </p>
       </header>
 
@@ -240,7 +237,7 @@ export default function Contact({
                   }}
                 />
                 <span>
-                  I confirm I am the parent or legal guardian approving this coaching inquiry for the athlete under 18.
+                  I confirm I am the parent or legal guardian approving this inquiry for the athlete under 18.
                 </span>
               </label>
             </div>
@@ -311,7 +308,7 @@ export default function Contact({
             <textarea
               id="c-msg"
               rows={4}
-              placeholder="Tell our coaches your sport, current vertical jump or height, knee/ankle pain history, and preferred schedule."
+              placeholder="Share your sport, current vertical jump or height, knee/ankle pain history, or account question."
               value={form.message}
               onChange={set("message")}
             />
@@ -327,7 +324,7 @@ export default function Contact({
               }}
             />
             <span>
-              I consent under the Philippine Data Privacy Act (RA 10173) for FA Zone coaches to process this inquiry and optional health or training goals to respond to my message.
+              I consent under the Philippine Data Privacy Act (RA 10173) for FA Zone support to process this inquiry and optional health or training goals to respond to my message.
             </span>
           </label>
 
@@ -340,7 +337,7 @@ export default function Contact({
           )}
 
           <button type="submit" className="fa-btn fa-btn--primary" disabled={submitting}>
-            {submitting ? "Sending inquiry..." : "Send to Coach Inbox"}
+            {submitting ? "Sending inquiry..." : "Send Inquiry"}
           </button>
 
           {savedInquiry && (
@@ -356,10 +353,10 @@ export default function Contact({
               }}
             >
               <strong style={{ color: "var(--fa-green)", fontSize: "0.95rem" }}>
-                Inquiry sent to Coach Flight Albiso, Coach Ralph Carillo &amp; Coach Chen Mendoza
+                Inquiry received by FA Zone Support
               </strong>
               <p style={{ margin: 0, fontSize: "0.86rem", color: "var(--fa-text-secondary)" }}>
-                Thank you, {savedInquiry.name}. Our coaching team reviews every inquiry in sequence. Want a fast court slot right away? Reserve a slot below.
+                Thank you, {savedInquiry.name}. Our team reviews every inquiry in sequence. Ready to unlock full access right away? Enroll below.
               </p>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
                 <button
@@ -382,7 +379,7 @@ export default function Contact({
             <a className="contact-tile" href={BUSINESS.phoneHref}>
               <Icon name="phone" />{" "}
               <span>
-                <b>Call front desk</b>
+                <b>Call support line</b>
                 {BUSINESS.phone}
               </span>
             </a>
@@ -391,7 +388,7 @@ export default function Contact({
             <a className="contact-tile" href={`mailto:${BUSINESS.email}`}>
               <Icon name="mail" />{" "}
               <span>
-                <b>Email coaching team</b>
+                <b>Email support</b>
                 {BUSINESS.email}
               </span>
             </a>
@@ -400,7 +397,7 @@ export default function Contact({
             <Icon name="messenger" />{" "}
             <span>
               <b>Facebook Messenger</b>
-              Message FA Zone North Caloocan
+              Message FA Zone Support
             </span>
           </a>
           <a className="contact-tile" href={FACEBOOK_URL} target="_blank" rel="noopener noreferrer">
@@ -410,9 +407,27 @@ export default function Contact({
               {BUSINESS.name} Official
             </span>
           </a>
+          {BUSINESS.instagram && (
+            <a className="contact-tile" href={BUSINESS.instagram} target="_blank" rel="noopener noreferrer">
+              <Icon name="instagram" />{" "}
+              <span>
+                <b>Instagram</b>
+                Follow training updates
+              </span>
+            </a>
+          )}
+          {BUSINESS.tiktok && (
+            <a className="contact-tile" href={BUSINESS.tiktok} target="_blank" rel="noopener noreferrer">
+              <Icon name="tiktok" />{" "}
+              <span>
+                <b>TikTok</b>
+                Jump clips &amp; drills
+              </span>
+            </a>
+          )}
 
-          <div className="dcard" style={{ padding: "1.1rem", border: "1px solid var(--fa-border)" }}>
-            <strong style={{ display: "block", marginBottom: "0.4rem" }}>North Caloocan Court Hours</strong>
+          <div style={{ paddingTop: "0.75rem", borderTop: "1px solid var(--fa-border)" }}>
+            <strong style={{ display: "block", marginBottom: "0.4rem", fontSize: "0.94rem" }}>Support Hours</strong>
             {BUSINESS.hours.map((h) => (
               <div key={h.days} className="hours-line">
                 <span>{h.days}</span>

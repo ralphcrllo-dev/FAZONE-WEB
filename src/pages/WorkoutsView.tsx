@@ -76,11 +76,11 @@ export default function WorkoutsView({
   const [selectedWeek, setSelectedWeek] = useState<1 | 2 | 3 | 4>(initialWeek);
   const [selectedDay, setSelectedDay] = useState<1 | 2 | 3 | 4 | 5>(initialDay);
   const [activeExIdx, setActiveExIdx] = useState(0);
-  const [showCuesDrawer, setShowCuesDrawer] = useState(false);
 
   const [setLogs, setSetLogs] = useState<Record<string, LoggedSetEntry[]>>({});
   const [checkedSets, setCheckedSets] = useState<Record<string, boolean>>({});
   const [restSecondsLeft, setRestSecondsLeft] = useState(0);
+  const restEndMsRef = useRef<number>(0);
   const [saving, setSaving] = useState(false);
   const [recapModal, setRecapModal] = useState<WorkoutSessionRecord | null>(null);
 
@@ -131,9 +131,30 @@ export default function WorkoutsView({
       }));
     }
     setSetLogs(init);
-    // Keep initial day logs when runner launches cleanly
+    // Keep initial day logs cleanly when runner launches
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunnerOpen, selectedWeek, selectedDay, profile.tier]);
+
+  // Populate default rows if a pain-swap or Game-Day swap changes an active exercise ID mid-session
+  useEffect(() => {
+    if (!activeRunnerOpen) return;
+    setSetLogs((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of resolvedPlan.items) {
+        if (!next[item.exercise.id]) {
+          changed = true;
+          next[item.exercise.id] = Array.from({ length: item.sets }, (_, i) => ({
+            setNumber: i + 1,
+            reps: item.defaultReps,
+            loadKg: item.defaultLoadKg,
+            rpe: Math.round(item.rpeTarget),
+          }));
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeRunnerOpen, resolvedPlan]);
 
   // Screen Wake Lock while workout timer is open
   useEffect(() => {
@@ -150,20 +171,32 @@ export default function WorkoutsView({
     };
   }, [activeRunnerOpen]);
 
-  // Rest timer countdown
+  const startRestCountdown = (seconds: number) => {
+    if (seconds <= 0) {
+      restEndMsRef.current = 0;
+      setRestSecondsLeft(0);
+      return;
+    }
+    restEndMsRef.current = Date.now() + seconds * 1000;
+    setRestSecondsLeft(seconds);
+  };
+
+  // Wall-clock rest timer (survives screen lock / background tabs accurately)
   useEffect(() => {
-    if (restSecondsLeft <= 0) return;
-    const id = window.setTimeout(() => {
-      const next = restSecondsLeft - 1;
-      setRestSecondsLeft(next);
-      if (next === 0) {
+    if (restSecondsLeft <= 0 || restEndMsRef.current <= 0) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((restEndMsRef.current - Date.now()) / 1000));
+      setRestSecondsLeft(remaining);
+      if (remaining === 0) {
+        restEndMsRef.current = 0;
         playRestChime();
         if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
           navigator.vibrate([120, 60, 120]);
         }
       }
-    }, 1000);
-    return () => window.clearTimeout(id);
+    };
+    const intervalId = window.setInterval(tick, 500);
+    return () => window.clearInterval(intervalId);
   }, [restSecondsLeft]);
 
   const activeItem = resolvedPlan.items[activeExIdx] ?? resolvedPlan.items[0]!;
@@ -188,7 +221,7 @@ export default function WorkoutsView({
     const willBeDone = !checkedSets[key];
     setCheckedSets((prev) => ({ ...prev, [key]: willBeDone }));
     if (willBeDone) {
-      setRestSecondsLeft(restSec);
+      startRestCountdown(restSec);
     }
   };
 
@@ -244,10 +277,12 @@ export default function WorkoutsView({
           <div className="recap-card__badge">
             <Icon name="trophy" size={28} />
           </div>
-          <span className="eyebrow">Workout Logged · Week {recapModal.week} Day {recapModal.day}</span>
           <h2 style={{ margin: 0, fontSize: "1.65rem", fontWeight: 800 }}>
             {recapModal.dayTitle} Complete
           </h2>
+          <span className="inline-status-chip">
+            Workout Logged · Week {recapModal.week} Day {recapModal.day}
+          </span>
           <p className="muted" style={{ margin: 0, maxWidth: "30rem" }}>
             Saved to your device IndexedDB cleanly and queued for Supabase cloud sync when online.
           </p>
@@ -318,13 +353,13 @@ export default function WorkoutsView({
               </span>
             </div>
             <div style={{ display: "flex", gap: "0.35rem" }}>
-              <button type="button" className="mini-pill" onClick={() => setRestSecondsLeft((s) => Math.max(0, s - 15))}>
+              <button type="button" className="mini-pill" onClick={() => startRestCountdown(Math.max(0, restSecondsLeft - 15))}>
                 -15s
               </button>
-              <button type="button" className="mini-pill" onClick={() => setRestSecondsLeft((s) => s + 15)}>
+              <button type="button" className="mini-pill" onClick={() => startRestCountdown(restSecondsLeft + 15)}>
                 +15s
               </button>
-              <button type="button" className="mini-pill is-active" onClick={() => setRestSecondsLeft(0)}>
+              <button type="button" className="mini-pill is-active" onClick={() => startRestCountdown(0)}>
                 Skip
               </button>
             </div>
@@ -373,42 +408,35 @@ export default function WorkoutsView({
               </div>
             </div>
 
-            {/* Expandable Cues & Faults Drawer */}
-            <div className="cues-box">
-              <button
-                type="button"
-                className="cues-box__trigger"
-                onClick={() => setShowCuesDrawer((s) => !s)}
-              >
+            {/* Native semantic <details> Cues & Faults Disclosure */}
+            <details className="cues-box fa-disclosure">
+              <summary style={{ padding: 0, fontSize: "0.88rem" }}>
                 <span>Form Cues &amp; Common Faults</span>
-                <Icon name="chevron" size={16} />
-              </button>
-              {showCuesDrawer && (
-                <div className="cues-box__body">
-                  <p className="muted" style={{ margin: "0 0 0.5rem", fontSize: "0.82rem" }}>
-                    <strong>Setup:</strong> {activeItem.variantSetup}
-                  </p>
-                  <strong style={{ fontSize: "0.8rem", color: "var(--fa-green)" }}>Coach Cues</strong>
-                  <ul className="cues-list">
-                    {activeItem.exercise.cues.map((c) => <li key={c}>{c}</li>)}
-                  </ul>
-                  <strong style={{ fontSize: "0.8rem", color: "#fbbf24" }}>Fix Common Faults</strong>
-                  <ul className="cues-list">
-                    {activeItem.exercise.commonFaults.map((f) => <li key={f}>{f}</li>)}
-                  </ul>
-                </div>
-              )}
-            </div>
+                <Icon name="chevron" size={16} className="fa-disclosure__chevron" />
+              </summary>
+              <div className="cues-box__body">
+                <p className="muted" style={{ margin: "0 0 0.5rem", fontSize: "0.84rem" }}>
+                  <strong>Setup:</strong> {activeItem.variantSetup}
+                </p>
+                <strong style={{ fontSize: "0.82rem", color: "var(--fa-green)" }}>Coach Cues</strong>
+                <ul className="cues-list">
+                  {activeItem.exercise.cues.map((c) => <li key={c}>{c}</li>)}
+                </ul>
+                <strong style={{ fontSize: "0.82rem", color: "#fbbf24" }}>Fix Common Faults</strong>
+                <ul className="cues-list">
+                  {activeItem.exercise.commonFaults.map((f) => <li key={f}>{f}</li>)}
+                </ul>
+              </div>
+            </details>
           </div>
 
           {/* Inline Set Logger */}
           <div className="set-logger-card">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
               <div>
-                <span className="chain-badge">{activeItem.exercise.muscleBadge}</span>
-                <h3 style={{ margin: "0.3rem 0 0.15rem", fontSize: "1.1rem" }}>{activeItem.variantTitle}</h3>
-                <span className="muted" style={{ fontSize: "0.8rem" }}>
-                  Target: {activeItem.sets} sets x {activeItem.repTarget} · RPE {activeItem.rpeTarget} · Rest {activeItem.restSec}s
+                <h3 style={{ margin: "0 0 0.2rem", fontSize: "1.12rem", fontWeight: 700 }}>{activeItem.variantTitle}</h3>
+                <span className="muted" style={{ fontSize: "0.82rem" }}>
+                  {activeItem.exercise.muscleBadge} · Target: {activeItem.sets} sets x {activeItem.repTarget} · RPE {activeItem.rpeTarget} · Rest {activeItem.restSec}s
                 </span>
               </div>
             </div>
@@ -532,7 +560,7 @@ export default function WorkoutsView({
   return (
     <div className="app-section">
       {/* 3-Tier Switcher */}
-      <div className="tier-tabs" role="tablist" aria-label="Jump Program Levels">
+      <div className="tablist-row" role="tablist" aria-label="Jump Program Levels">
         {VALID_ATHLETE_TIERS.map((t) => {
           const overview = TIER_OVERVIEWS[t];
           const active = profile.tier === t;
@@ -542,12 +570,10 @@ export default function WorkoutsView({
               type="button"
               role="tab"
               aria-selected={active}
-              className={`tier-tab-card ${active ? "is-active" : ""}`}
+              className="underline-tab"
               onClick={() => onChangeTier(t)}
             >
-              <span className="tier-tab-card__kicker">{overview.badge} · {overview.weeklyContacts}</span>
-              <strong>{overview.title}</strong>
-              <small>{overview.subtitle}</small>
+              {overview.badge} · {overview.title}
             </button>
           );
         })}

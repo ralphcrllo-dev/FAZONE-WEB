@@ -146,10 +146,9 @@ export default function Admin({
     return (
       <div className="page admin-page" style={{ maxWidth: "32rem" }}>
         <header className="page-head">
-          <p className="eyebrow">FA Zone Operations · Restricted Access</p>
           <h1 className="page-title">Coach admin sign-in</h1>
           <p className="page-copy">
-            Client phone numbers, payment references, and booking controls stay locked behind server authentication.
+            Restricted access. Client phone numbers, payment references, and booking controls stay locked behind server authentication.
           </p>
         </header>
 
@@ -201,11 +200,12 @@ export default function Admin({
 
   const athleteOnlyBookings = bookings;
 
-  const runAdminMutation = async (payload: Record<string, unknown>) => {
+  const runAdminMutation = async (payload: Record<string, unknown>): Promise<boolean> => {
     setMutationError(null);
     try {
       const updated = await adminPostAction(payload);
       setSnapshot(updated);
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Coach admin operation failed.";
       if (/unauthorized|sign in again|not signed in|expired/i.test(msg)) {
@@ -214,6 +214,7 @@ export default function Admin({
       } else {
         setMutationError(msg);
       }
+      return false;
     }
   };
 
@@ -229,12 +230,13 @@ export default function Admin({
 
   const handleLogVertSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setLoggerSuccess(null);
     const cm = Number(loggerVertCm);
     const vertIn = Math.round((cm / 2.54) * 10) / 10;
     const reach = Number(loggerReachCm) || 233;
     if (!selectedBookingNo || !Number.isFinite(vertIn) || vertIn < 12 || vertIn > 55) return;
 
-    await runAdminMutation({
+    const ok = await runAdminMutation({
       action: "log_jump",
       bookingNumber: selectedBookingNo,
       verticalInches: vertIn,
@@ -242,10 +244,12 @@ export default function Admin({
       coachId: loggerCoachId,
       coachNote:
         loggerNote.trim() ||
-        `Facility Vertec re-test by ${getCoachById(loggerCoachId).name}: reach ${reach} cm, jump ${cm.toFixed(1)} cm (${vertIn.toFixed(1)} in).`,
+        `Coach Vertec checkpoint by ${getCoachById(loggerCoachId).name}: reach ${reach} cm, jump ${cm.toFixed(1)} cm (${vertIn.toFixed(1)} in).`,
     });
-    setLoggerNote("");
-    setLoggerSuccess(`Saved ${cm.toFixed(1)} cm (${vertIn.toFixed(1)} in) for ${selectedBookingNo}.`);
+    if (ok) {
+      setLoggerNote("");
+      setLoggerSuccess(`Saved ${cm.toFixed(1)} cm (${vertIn.toFixed(1)} in) for ${selectedBookingNo}.`);
+    }
   };
 
   const handleCopyDeepLink = (item: DeepLinkItem, copyScript = false) => {
@@ -284,20 +288,18 @@ export default function Admin({
 
   return (
     <div className="page admin-page">
-      <header className="page-head" style={{ maxWidth: "100%", marginBottom: "1.5rem" }}>
+      <header className="page-head" style={{ maxWidth: "100%", marginBottom: "1rem" }}>
         <div style={{ width: "100%", display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "1rem" }}>
           <div>
-            <p className="eyebrow">
-              Coach Admin · Storage: {storageMode === "supabase" ? "Supabase PostgreSQL" : "Local Preview Memory"}
+            <h1 className="page-title">Coach admin console</h1>
+            <p className="muted" style={{ marginTop: "0.35rem", fontSize: "0.88rem" }}>
+              Storage: {storageMode === "supabase" ? "Supabase PostgreSQL" : "Local Preview Memory"}
               {catalogSync?.status === "synced"
                 ? ` · DB Catalog Synced (${catalogSync.syncedCount})`
                 : catalogSync?.status === "error"
                   ? " · DB Catalog Sync Needed"
                   : ""}
             </p>
-            <h1 className="page-title" style={{ textTransform: "none", fontSize: "clamp(1.8rem, 3.4vw, 2.5rem)" }}>
-              Coach admin console
-            </h1>
             {catalogSync?.status === "error" && catalogSync.error && (
               <p className="field-error" style={{ marginTop: "0.35rem" }}>
                 Catalog sync notice: {catalogSync.error}
@@ -340,24 +342,24 @@ export default function Admin({
             fontVariantNumeric: "tabular-nums",
           }}
         >
-          <article className="dcard" style={{ border: "1px solid var(--fa-border)", padding: "1.1rem" }}>
+          <article className="dcard" style={{ padding: "1.1rem" }}>
             <p className="card-kicker" style={{ marginBottom: "0.25rem" }}>Total bookings</p>
             <strong style={{ fontFamily: "var(--fa-mono)", fontSize: "1.8rem" }}>{bookings.length}</strong>
             <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>{confirmedBookings.length} verified / checked in</p>
           </article>
-          <article className="dcard" style={{ border: "1px solid var(--fa-border)", padding: "1.1rem" }}>
+          <article className="dcard" style={{ padding: "1.1rem" }}>
             <p className="card-kicker" style={{ marginBottom: "0.25rem" }}>Confirmed revenue</p>
             <strong style={{ fontFamily: "var(--fa-mono)", fontSize: "1.8rem", color: "var(--fa-green)" }}>{peso(confirmedRevenuePhp)}</strong>
             <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>Coaches verified</p>
           </article>
-          <article className="dcard" style={{ border: "1px solid var(--fa-border)", padding: "1.1rem" }}>
+          <article className="dcard" style={{ padding: "1.1rem" }}>
             <p className="card-kicker" style={{ marginBottom: "0.25rem" }}>Pending verification</p>
             <strong style={{ fontFamily: "var(--fa-mono)", fontSize: "1.8rem", color: pendingVerifications.length > 0 ? "#f59e0b" : "var(--fa-white)" }}>
               {pendingVerifications.length} ({peso(pendingAmountPhp)})
             </strong>
             <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>Online transfer reviews</p>
           </article>
-          <article className="dcard" style={{ border: "1px solid var(--fa-border)", padding: "1.1rem" }}>
+          <article className="dcard" style={{ padding: "1.1rem" }}>
             <p className="card-kicker" style={{ marginBottom: "0.25rem" }}>Open inquiries</p>
             <strong style={{ fontFamily: "var(--fa-mono)", fontSize: "1.8rem" }}>{openInquiriesCount}</strong>
             <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>{inquiries.length} total messages</p>

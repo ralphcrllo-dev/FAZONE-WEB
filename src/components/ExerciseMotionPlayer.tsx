@@ -307,10 +307,10 @@ export default function ExerciseMotionPlayer({
     <div className="motion-player">
       <div className="motion-player__head">
         <div>
-          <span className="motion-player__eyebrow">
+          <strong className="motion-player__title">{title}</strong>
+          <span className="muted" style={{ display: "block", fontSize: "0.78rem" }}>
             {viewMode === "clip" ? "Your Offline Clip" : "60fps Biomechanical Loop"}
           </span>
-          <strong className="motion-player__title">{title}</strong>
         </div>
         {clipUrl && (
           <div className="motion-player__tabs">

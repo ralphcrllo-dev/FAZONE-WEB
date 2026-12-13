@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { MAX_ATHLETE_AGE, MIN_ATHLETE_AGE } from "../../shared/catalog";
-import { MESSENGER_URL, type CoachId, getCoachById } from "../config";
+import { MESSENGER_URL, type CoachId } from "../config";
 import {
   analyzeJumpDeficit,
   DEFAULT_PAIN_TRACK,
@@ -227,10 +227,12 @@ export default function DeficitTest({
   const squatKg = Math.round((weightUnit === "KG" ? Number(squatMaxInput) || 105 : (Number(squatMaxInput) || 235) / 2.20462) * 10) / 10;
   const powerCleanKg = Math.round((weightUnit === "KG" ? Number(powerCleanMaxInput) || 70 : (Number(powerCleanMaxInput) || 155) / 2.20462) * 10) / 10;
 
+  const parsedIn = Number(heightInInput);
+  const heightInchesVal = heightInInput.trim() === "" ? 10 : Number.isFinite(parsedIn) ? parsedIn : 0;
   const heightCm =
     heightUnit === "CM"
       ? Math.round(Number(heightCmInput) || 178)
-      : Math.round(((Number(heightFtInput) || 5) * 12 + (Number(heightInInput) || 10)) * 2.54);
+      : Math.round(((Number(heightFtInput) || 5) * 12 + heightInchesVal) * 2.54);
 
   const compositePainScore = hasPain
     ? Math.min(10, Math.max(3, Math.round((deepSquatPain + halfSquatPain + boxDropPain + approachJumpPain) / 4)))
@@ -270,14 +272,12 @@ export default function DeficitTest({
     : baseAnalysis.recommendedCoachId;
 
   const recommendedProgram = getProgram(recommendedProgramId) ?? FLAGSHIP_PROGRAM;
-  const recommendedCoach = getCoachById(recommendedCoachId);
 
   return (
     <div className="diag-page">
       <div className="diag-shell">
-        <p className="diag-kicker">DEFICIT DIAGNOSIS</p>
         <div className="diag-progress-head">
-          <span>Step {step} of 5</span>
+          <span>Deficit Diagnosis · Step {step} of 5</span>
           <span>{pct}%</span>
         </div>
         <div className="diag-progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
@@ -899,15 +899,12 @@ export default function DeficitTest({
 
             <div className="diag-card diag-card--highlight">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-                <span className="diag-kicker" style={{ margin: 0 }}>
-                  #1 LIMITING FACTOR · {formatOrdinal(baseAnalysis.percentileRank)} PERCENTILE
+                <span className="inline-status-chip">
+                  Primary Limiter · {formatOrdinal(baseAnalysis.percentileRank)} Percentile
                 </span>
                 <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                   <span className="diag-badge">
                     Recommended Level: {baseAnalysis.recommendedTier.toUpperCase()}
-                  </span>
-                  <span className="diag-badge">
-                    Prescribed Coach: {recommendedCoach.name}
                   </span>
                 </div>
               </div>
@@ -1005,7 +1002,7 @@ export default function DeficitTest({
               type="button"
               className="diag-continue-btn is-ready"
               onClick={() =>
-                book(recommendedProgram.id, recommendedCoach.id, {
+                book(recommendedProgram.id, recommendedCoachId, {
                   height: String(heightCm),
                   weight: String(Math.round(bodyweightKg)),
                   age: ageInput.trim() || "20",
@@ -1024,7 +1021,7 @@ export default function DeficitTest({
               rel="noopener noreferrer"
               style={{ textDecoration: "none", display: "flex", alignItems: "center", justifyContent: "center" }}
             >
-              Ask a coach on Messenger about these numbers
+              Message FA Zone support on Messenger about these numbers
             </a>
 
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.75rem" }}>

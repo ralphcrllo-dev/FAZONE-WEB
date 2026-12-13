@@ -11,7 +11,7 @@ import {
   toIn,
 } from "../data";
 import { getManilaDateKey } from "../db/fazoneDb";
-import type { PublicAthleteAccount } from "../lib/api";
+import { isValidStrictClientEmail, type PublicAthleteAccount } from "../lib/api";
 import { parseHashParams, type Route } from "../router";
 
 function normalizePhDigits(raw: string): string {
@@ -49,7 +49,7 @@ export default function Enroll({
         ...booking.athlete,
         fullName: booking.athlete.fullName || account.fullName,
         age: booking.athlete.age || String(account.age),
-        email: booking.athlete.email || account.email,
+        email: account.email,
         phone: booking.athlete.phone || account.phone || "",
         guardianConsent: booking.athlete.guardianConsent || account.guardianConsent,
         guardianName: booking.athlete.guardianName || account.guardianName || "",
@@ -103,7 +103,7 @@ export default function Enroll({
       setError(`Enter a valid age between ${MIN_ATHLETE_AGE} and ${MAX_ATHLETE_AGE}.`);
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(a.email.trim().toLowerCase())) {
+    if (!isValidStrictClientEmail(account ? account.email : a.email)) {
       setError("Enter the email address linked to your FA Zone account.");
       return;
     }
@@ -128,12 +128,22 @@ export default function Enroll({
 
     const hCm = Number(a.height);
     const wKg = Number(a.weight);
+    const srCm = a.standingReach.trim() ? Number(a.standingReach) : 0;
+    const cvIn = a.currentVertical.trim() ? Number(a.currentVertical) : 0;
     if (!Number.isFinite(hCm) || hCm < 100 || hCm > 240) {
       setError("Enter height in cm between 100 and 240 (calibrated for Sayers Jump Power).");
       return;
     }
     if (!Number.isFinite(wKg) || wKg < 15 || wKg > 200) {
       setError("Enter weight in kg between 15 and 200 (used for Recovery Fueling macros).");
+      return;
+    }
+    if (a.standingReach.trim() && (!Number.isFinite(srCm) || srCm < 120 || srCm > 320)) {
+      setError("Standing reach must be between 120 and 320 cm, or leave blank.");
+      return;
+    }
+    if (a.currentVertical.trim() && (!Number.isFinite(cvIn) || cvIn < 6 || cvIn > 55)) {
+      setError("Current vertical must be between 16 cm and 135 cm (6-55 in), or leave blank.");
       return;
     }
     if (!a.privacyConsent) {
@@ -145,6 +155,7 @@ export default function Enroll({
       programId: FLAGSHIP_PROGRAM.id,
       date: getManilaDateKey(),
       time: DIGITAL_SLOT_LABEL,
+      ...(account ? { athlete: { ...a, email: account.email } } : {}),
     });
     go("payment");
   };
@@ -158,13 +169,12 @@ export default function Enroll({
         </button>
 
         <div className="flow-head">
-          <span className="eyebrow">One-Time Program Unlock · Works Online &amp; Offline</span>
-          <h1 className="flow-title" style={{ textTransform: "none", letterSpacing: "-0.025em" }}>
+          <h1 className="flow-title">
             {FLAGSHIP_PROGRAM.name}
           </h1>
           <p className="enroll-subtitle">
             One transparent one-time payment of <strong style={{ color: "var(--fa-green)" }}>{peso(FLAGSHIP_PROGRAM.price)}</strong>{" "}
-            unlocks Beginner, Intermediate, and Advanced tracks permanently inside your account.
+            unlocks Beginner, Intermediate, and Advanced tracks permanently inside your account (online &amp; offline).
           </p>
         </div>
 
@@ -252,12 +262,17 @@ export default function Enroll({
             <div className="field-row">
               <div className="field">
                 <label htmlFor="enr-email">Account Email (App Login)</label>
+                {account && <span className="field-hint">Locked to your signed-in account.</span>}
                 <input
                   id="enr-email"
                   type="email"
+                  autoComplete="email"
                   placeholder="athlete@example.com"
-                  value={a.email}
-                  onChange={(e) => setAth("email", e.target.value)}
+                  value={account ? account.email : a.email}
+                  readOnly={Boolean(account)}
+                  onChange={(e) => {
+                    if (!account) setAth("email", e.target.value);
+                  }}
                   required
                 />
               </div>
@@ -309,7 +324,7 @@ export default function Enroll({
                 <input
                   id="enr-vert"
                   type="number"
-                  min={15}
+                  min={16}
                   max={135}
                   placeholder="66"
                   value={a.currentVertical ? String(Math.round(Number(a.currentVertical) * 2.54)) : ""}

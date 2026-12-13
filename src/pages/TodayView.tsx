@@ -125,12 +125,9 @@ export default function TodayView({
       <section className="myplan-hero">
         <div className="myplan-hero__top">
           <div>
-            <span className="eyebrow" style={{ marginBottom: "0.25rem" }}>
-              My Plan · {TIER_OVERVIEWS[profile.tier].badge}
-            </span>
             <h2 className="myplan-title">{plan.dayTitle}</h2>
             <p className="muted" style={{ margin: 0, fontSize: "0.86rem" }}>
-              {plan.phaseLabel} · Day {profile.currentDay}/5 ({completedThisWeek}/5 this week)
+              {TIER_OVERVIEWS[profile.tier].badge} · {plan.phaseLabel} · Day {profile.currentDay}/5 ({completedThisWeek}/5 this week)
             </p>
           </div>
 
@@ -245,24 +242,23 @@ export default function TodayView({
               </div>
 
               <div className="plan-ex-card__body">
-                <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-                  <span className="chain-badge">{item.exercise.muscleBadge}</span>
-                  <span className="level-badge">L{item.level}</span>
-                  {item.painSwapped && (
-                    <span className="warn-badge">{item.painReason || "Tendon-Safe Swap"}</span>
-                  )}
-                  {!item.painSwapped && item.swappedFromId && (
-                    <span className="swap-badge">Swapped</span>
-                  )}
-                </div>
-
                 <strong className="plan-ex-card__title">{item.variantTitle}</strong>
                 <div className="plan-ex-card__meta">
+                  <span>{item.exercise.muscleBadge} · L{item.level}</span>
+                  <span>·</span>
                   <span>{item.sets} sets x {item.repTarget}</span>
                   <span>·</span>
                   <span>RPE {item.rpeTarget}</span>
                   <span>·</span>
                   <span>Rest {item.restSec}s</span>
+                  {item.painSwapped && (
+                    <span className="inline-status-chip inline-status-chip--warn">
+                      · {item.painReason || "Tendon-Safe Swap"}
+                    </span>
+                  )}
+                  {!item.painSwapped && item.swappedFromId && (
+                    <span className="inline-status-chip inline-status-chip--info">· Swapped</span>
+                  )}
                 </div>
               </div>
 

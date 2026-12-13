@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
-import { BUSINESS, getCoachById, MESSENGER_URL } from "../config";
+import { BUSINESS, MESSENGER_URL } from "../config";
 import {
   DEFAULT_SOURCE_CHANNEL,
   type BookingState,
@@ -21,9 +21,28 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
   const [checkingGateway, setCheckingGateway] = useState(false);
   const { lastTicket } = useSessionStore();
   const initialParams = parseHashParams();
-  const [ticketToken] = useState(() => initialParams.token?.trim() || "");
   const bookingParam = initialParams.booking?.trim().toUpperCase() || "";
   const gatewayParam = initialParams.gateway || "";
+  const [ticketToken] = useState(() => {
+    const fromHash = initialParams.token?.trim() || "";
+    const storageKey = bookingParam ? `fazone_ticket_tok_${bookingParam}` : "";
+    if (fromHash && storageKey) {
+      try {
+        window.sessionStorage.setItem(storageKey, fromHash);
+      } catch {
+        // Ignore sessionStorage restrictions
+      }
+      return fromHash;
+    }
+    if (storageKey) {
+      try {
+        return window.sessionStorage.getItem(storageKey) || "";
+      } catch {
+        return "";
+      }
+    }
+    return fromHash;
+  });
 
   // Scrub signed ticket token from URL hash right after capture so browser history and screenshots stay safe
   useEffect(() => {
@@ -82,7 +101,6 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
   const displayTime = serverPass?.time ?? activeTicket?.time ?? booking.time;
   const displayTotalPhp = serverPass?.totalAmountPhp ?? activeTicket?.totalAmountPhp ?? displayProgram?.price ?? 0;
   const displayMethodId = serverPass?.paymentMethod ?? activeTicket?.paymentMethod ?? booking.method ?? "qrph";
-  const displayCoachId = serverPass?.coachId ?? activeTicket?.coachId ?? booking.athlete.coachId;
   const displayAthleteName = serverPass?.athleteName ?? activeTicket?.athleteName ?? booking.athlete.fullName;
   const displayAge = serverPass
     ? String(serverPass.age)
@@ -127,7 +145,6 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
   const isGatewayPending = displayStatus === "PENDING_PAYMENT";
   const isReleased = displayStatus === "EXPIRED" || displayStatus === "CANCELLED";
   const isCourtRental = isCourtRentalMode(displayProgram.mode);
-  const assignedCoach = getCoachById(displayCoachId || displayProgram.defaultCoachId);
   const sourceChannel = SOURCE_CHANNELS.find((c) => c.id === displaySourceId) ?? DEFAULT_SOURCE_CHANNEL;
 
   const copyTicketNumber = () => {
@@ -148,24 +165,11 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
           <Icon name={isConfirmed ? "check" : isReleased ? "close" : "clock"} size={32} />
         </div>
 
-        <p className="eyebrow" style={{ color: isReleased ? "#f59e0b" : "var(--fa-green)", fontWeight: 600 }}>
-          {isLegacyCashHold
-            ? "Legacy cash reservation"
-            : isConfirmed
-              ? "Payment verified"
-              : isGatewayPending
-                ? "Awaiting online payment confirmation"
-                : isReleased
-                  ? "Checkout hold expired or cancelled"
-                  : "Booking received · Pending online payment verification"}
-        </p>
-
         <h1
           className="flow-title"
           style={{
-            textTransform: "none",
-            fontSize: "clamp(1.85rem, 4.2vw, 2.65rem)",
-            letterSpacing: "-0.03em",
+            fontSize: "clamp(1.85rem, 4vw, 2.5rem)",
+            marginBottom: "0.55rem",
           }}
         >
           {isConfirmed
@@ -176,11 +180,22 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
                 ? "Slot hold released"
                 : "Reservation saved"}
         </h1>
+        <p className="inline-status-chip" style={{ color: isReleased ? "#f59e0b" : "var(--fa-green)", marginBottom: "0.75rem" }}>
+          {isLegacyCashHold
+            ? "Legacy cash reservation"
+            : isConfirmed
+              ? "Payment verified"
+              : isGatewayPending
+                ? "Awaiting online payment confirmation"
+                : isReleased
+                  ? "Checkout hold expired or cancelled"
+                  : "Booking received · Pending online payment verification"}
+        </p>
         <p className="flow-sub">
           {isLegacyCashHold
-            ? `Your North Caloocan slot${isCourtRental ? "" : ` with ${assignedCoach.name}`} is recorded under an earlier hold.`
+            ? "Your FA Zone reservation is recorded under an earlier hold."
             : isConfirmed
-              ? `Payment verified. Your ${isCourtRental ? "Thunderbird court rental" : `session with ${assignedCoach.name} and Athlete Portal access`} ${isCourtRental ? "is" : "are"} active.`
+              ? `Payment verified. Your ${isCourtRental ? "Thunderbird court rental" : "FA Zone Jump System account and offline app access"} ${isCourtRental ? "is" : "are"} active.`
               : isGatewayPending
                 ? "Checkout is finishing confirmation for your payment. Stay on this page for a few seconds or refresh status below."
                 : isReleased
@@ -255,11 +270,11 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
               </dd>
             </div>
             <div>
-              <dt>{isCourtRental ? "Facility court" : "Assigned coach"}</dt>
+              <dt>{isCourtRental ? "Facility court" : "Access mode"}</dt>
               <dd>
-                <strong>{isCourtRental ? "Thunderbird Multi-Sport Court" : assignedCoach.name}</strong>
+                <strong>{isCourtRental ? "Thunderbird Multi-Sport Court" : "Online & Offline App"}</strong>
                 <br />
-                <small>{isCourtRental ? "Exclusive hour locked on schedule" : assignedCoach.role}</small>
+                <small>{isCourtRental ? "Exclusive hour locked on schedule" : "One-time lifetime program unlock"}</small>
               </dd>
             </div>
             <div>
@@ -293,7 +308,9 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
           </dl>
 
           <p className="ticket-note">
-            Facility: {BUSINESS.addressOneLine}. For court sessions, bring court shoes and water 15 minutes prior.
+            {displayProgram.mode === "DIGITAL_PROGRAM"
+              ? "Digital System Access: Open #/app and sign in with your registered email once payment verification completes."
+              : `Facility: ${BUSINESS.addressOneLine}. For court sessions, bring court shoes and water 15 minutes prior.`}
           </p>
         </div>
 
@@ -301,7 +318,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
           {isGatewayPending && ticketToken && (
             <button
               type="button"
-              className="fa-btn fa-btn--primary cta-button"
+              className="fa-btn fa-btn--primary"
               disabled={checkingGateway}
               onClick={() => void refreshPassStatus()}
             >
@@ -310,7 +327,7 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
           )}
           {!isLegacyCashHold && !isConfirmed && !isGatewayPending && !isReleased && (
             <a
-              className="fa-btn fa-btn--primary cta-button"
+              className="fa-btn fa-btn--primary"
               href={MESSENGER_URL}
               target="_blank"
               rel="noopener noreferrer"
@@ -319,13 +336,13 @@ export default function Success({ booking, go }: { booking: BookingState; go: (r
             </a>
           )}
           {isReleased ? (
-            <button type="button" className="fa-btn fa-btn--primary cta-button" onClick={() => go("enroll")}>
+            <button type="button" className="fa-btn fa-btn--primary" onClick={() => go("enroll")}>
               Start a new checkout
             </button>
           ) : (
             <button
               type="button"
-              className={!isConfirmed ? "fa-btn fa-btn--ghost" : "fa-btn fa-btn--primary cta-button"}
+              className={!isConfirmed ? "fa-btn fa-btn--ghost" : "fa-btn fa-btn--primary"}
               onClick={() => go("app")}
             >
               {isConfirmed ? "Open FA Zone App" : "Check Account Unlock Status"}

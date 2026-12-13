@@ -1,55 +1,50 @@
 import { useEffect, useRef, useState } from "react";
-import { VALID_JUMP_PROTOCOLS, type JumpProtocol } from "../../shared/catalog";
+import type { JumpProtocol } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
+import JumpResultsView from "../components/JumpResultsView";
 import { computeJumpMetrics, detectMotionSpikesFromSeries } from "../data/jumpPhysics";
 import { PROTOCOL_LABELS } from "../data/programSystem";
-import { saveMediaBlobLocal, type JumpMeasurementRecord, type LengthUnit } from "../db/fazoneDb";
+import {
+  getManilaDateKey,
+  saveMediaBlobLocal,
+  type JumpMeasurementRecord,
+  type LengthUnit,
+} from "../db/fazoneDb";
 import type { Route } from "../router";
 
-interface PresetClip {
-  id: string;
-  label: string;
-  mode: JumpProtocol;
-  fps: number;
-  flightSec: number;
-  gctSec?: number;
-  note: string;
+type AnalyzerTab = "tests" | "capture" | "results";
+type VerticalVariant = "cmj" | "approach_2ft" | "approach_1ft";
+
+const BOX_HEIGHT_PRESETS_CM = [20, 30, 40, 45, 50, 60] as const;
+const GUEST_HISTORY_KEY = "fazone_measure_guest_results_v1";
+
+function loadGuestMeasurements(): JumpMeasurementRecord[] {
+  try {
+    const raw = window.localStorage.getItem(GUEST_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as JumpMeasurementRecord[]) : [];
+  } catch {
+    return [];
+  }
 }
 
-const PRESET_CLIPS: PresetClip[] = [
-  {
-    id: "preset-cmj",
-    label: "Demo CMJ · 60fps Sample",
-    mode: "cmj",
-    fps: 60,
-    flightSec: 0.68,
-    note: "Calibrated 60fps standing countermovement flight sample (~56.7 cm / 22.3 in).",
-  },
-  {
-    id: "preset-approach",
-    label: "Demo 2-Ft Approach · 120fps",
-    mode: "approach_2ft",
-    fps: 120,
-    flightSec: 0.78,
-    note: "Full penultimate approach sample (~74.6 cm / 29.4 in).",
-  },
-  {
-    id: "preset-rsi",
-    label: "Demo Drop Jump RSI · 120fps",
-    mode: "drop_rsi",
-    fps: 120,
-    flightSec: 0.71,
-    gctSec: 0.185,
-    note: "Reactive 35 cm box drop jump with 185 ms ground contact time (RSI ~3.34).",
-  },
-];
+function persistGuestMeasurements(items: JumpMeasurementRecord[]): void {
+  try {
+    window.localStorage.setItem(GUEST_HISTORY_KEY, JSON.stringify(items.slice(-60)));
+  } catch {
+    // Ignore storage restriction errors in private browsing
+  }
+}
 
 export default function Measure({
   go,
   embedded = false,
   profileId,
   bodyWeightKg = 68,
-  lengthUnit = "cm",
+  lengthUnit,
+  measurements,
+  onToggleLengthUnit,
   onSaveJumpMeasurement,
 }: {
   go?: (r: Route, q?: string) => void;
@@ -57,32 +52,47 @@ export default function Measure({
   profileId?: string;
   bodyWeightKg?: number;
   lengthUnit?: LengthUnit;
+  measurements?: JumpMeasurementRecord[];
+  onToggleLengthUnit?: () => void;
   onSaveJumpMeasurement?: (
     entry: Omit<JumpMeasurementRecord, "id" | "syncStatus" | "manilaDate">
   ) => Promise<void> | void;
 }) {
-  const [protocol, setProtocol] = useState<JumpProtocol>("cmj");
-  const [fps, setFps] = useState<number>(60);
-  const [videoUrl, setVideoUrl] = useState<string | null>(null);
-  const [sourceLabel, setSourceLabel] = useState<string>("Select camera record, upload clip, or load calibration sample");
-  const [durationSec, setDurationSec] = useState<number>(1.8);
-  const [currentSec, setCurrentSec] = useState<number>(0);
+  const [localUnit, setLocalUnit] = useState<LengthUnit>(lengthUnit ?? "cm");
+  const activeUnit: LengthUnit = lengthUnit ?? localUnit;
 
-  // Event timestamps for Flight Time & GCT
+  const [tab, setTab] = useState<AnalyzerTab>("tests");
+  const [testKind, setTestKind] = useState<"vertical" | "rsi">("vertical");
+  const [verticalVariant, setVerticalVariant] = useState<VerticalVariant>("cmj");
+  const [boxHeightCm, setBoxHeightCm] = useState<number>(30);
+  const [fps, setFps] = useState<number>(120);
+
+  const [guestMeasurements, setGuestMeasurements] = useState<JumpMeasurementRecord[]>(() =>
+    loadGuestMeasurements()
+  );
+  const effectiveMeasurements = measurements ?? guestMeasurements;
+
+  // Video & Interactive Timeline State
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [sourceLabel, setSourceLabel] = useState<string>("Interactive Demo Attempt");
+  const [durationSec, setDurationSec] = useState<number>(1.8);
+  const [currentSec, setCurrentSec] = useState<number>(0.42);
   const [contactStartSec, setContactStartSec] = useState<number | null>(null);
   const [takeoffSec, setTakeoffSec] = useState<number>(0.42);
-  const [landingSec, setLandingSec] = useState<number>(1.1);
+  const [landingSec, setLandingSec] = useState<number>(1.095);
   const [recordedBlobId, setRecordedBlobId] = useState<string | null>(null);
 
-  // Camera live stream + MediaRecorder
+  // Camera state
   const [cameraActive, setCameraActive] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
-  // Luminance spike auto-detect state
+  // Detection / Feedback / Share PNG
   const [detecting, setDetecting] = useState(false);
   const [detectMsg, setDetectMsg] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [cardUrl, setCardUrl] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -90,6 +100,8 @@ export default function Measure({
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
+
+  const protocol: JumpProtocol = testKind === "rsi" ? "drop_rsi" : verticalVariant;
 
   useEffect(() => {
     return () => {
@@ -100,38 +112,75 @@ export default function Measure({
     };
   }, [videoUrl]);
 
-  const loadPreset = (preset: PresetClip) => {
-    if (videoUrl) URL.revokeObjectURL(videoUrl);
-    setVideoUrl(null);
+  const toggleUnit = () => {
+    if (onToggleLengthUnit) {
+      onToggleLengthUnit();
+    } else {
+      setLocalUnit((u) => (u === "cm" ? "in" : "cm"));
+    }
+  };
+
+  const stopCamera = () => {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    }
+    if (streamRef.current) {
+      for (const t of streamRef.current.getTracks()) t.stop();
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+    setIsRecording(false);
+  };
+
+  const loadCalibratedDemo = (kind: "vertical" | "rsi", targetBoxCm = boxHeightCm) => {
+    stopCamera();
+    if (videoUrl) {
+      URL.revokeObjectURL(videoUrl);
+      setVideoUrl(null);
+    }
     setRecordedBlobId(null);
-    setProtocol(preset.mode);
-    setFps(preset.fps);
-    setSourceLabel(preset.label);
+    setIsPlaying(false);
     setDurationSec(1.8);
-    if (preset.mode === "drop_rsi" && preset.gctSec) {
+    setSaveFeedback(null);
+    setCardUrl(null);
+    if (kind === "rsi") {
       setContactStartSec(0.3);
-      setTakeoffSec(0.3 + preset.gctSec);
-      setLandingSec(0.3 + preset.gctSec + preset.flightSec);
+      setTakeoffSec(0.496);
+      setLandingSec(1.079);
+      setCurrentSec(0.496);
+      setSourceLabel(`Calibrated Depth Jump · ${targetBoxCm} cm box`);
+      setDetectMsg("Sample loaded (196 ms GCT, 583 ms flight). Film live, upload slow-mo video, or adjust markers below.");
     } else {
       setContactStartSec(null);
       setTakeoffSec(0.42);
-      setLandingSec(0.42 + preset.flightSec);
+      setLandingSec(1.095);
+      setCurrentSec(0.758);
+      setSourceLabel(`Calibrated ${PROTOCOL_LABELS[verticalVariant].shortLabel}`);
+      setDetectMsg("Sample loaded (675 ms flight, 55.9 cm). Film live, upload video, or step frames below.");
     }
-    setCurrentSec(0.42);
-    setDetectMsg(preset.note);
-    setSaveFeedback(null);
+  };
+
+  const openTestCapture = (kind: "vertical" | "rsi", nextBoxCm?: number) => {
+    const resolvedBox = nextBoxCm ?? boxHeightCm;
+    if (nextBoxCm) setBoxHeightCm(nextBoxCm);
+    setTestKind(kind);
+    loadCalibratedDemo(kind, resolvedBox);
+    setTab("capture");
   };
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    stopCamera();
     if (videoUrl) URL.revokeObjectURL(videoUrl);
     const nextUrl = URL.createObjectURL(file);
     setVideoUrl(nextUrl);
+    setIsPlaying(false);
     setSourceLabel(file.name);
-    setDetectMsg("Scrub slider to exact takeoff & landing frame, or run Auto-Detect Motion.");
+    setDetectMsg("Clip ready on device. Scrub frames or run Auto-Detect to pinpoint takeoff and landing.");
     setSaveFeedback(null);
+    setCardUrl(null);
 
     if (profileId) {
       const clipId = `clip-${Date.now()}`;
@@ -150,12 +199,13 @@ export default function Measure({
 
   const startCamera = async () => {
     setCameraError(null);
+    setSaveFeedback(null);
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("Camera access requires HTTPS or a modern mobile browser.");
+        throw new Error("Rear camera capture requires HTTPS or a modern mobile browser.");
       }
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, frameRate: { ideal: 60 } },
+        video: { facingMode: { ideal: "environment" }, frameRate: { ideal: fps } },
         audio: false,
       });
       streamRef.current = stream;
@@ -167,20 +217,8 @@ export default function Measure({
         }
       }, 60);
     } catch (err) {
-      setCameraError(err instanceof Error ? err.message : "Could not open device camera.");
+      setCameraError(err instanceof Error ? err.message : "Could not open rear camera.");
     }
-  };
-
-  const stopCamera = () => {
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      recorderRef.current.stop();
-    }
-    if (streamRef.current) {
-      for (const t of streamRef.current.getTracks()) t.stop();
-      streamRef.current = null;
-    }
-    setCameraActive(false);
-    setIsRecording(false);
   };
 
   const toggleRecording = () => {
@@ -202,7 +240,7 @@ export default function Measure({
       if (videoUrl) URL.revokeObjectURL(videoUrl);
       const nextUrl = URL.createObjectURL(blob);
       setVideoUrl(nextUrl);
-      setSourceLabel(`Camera Capture · ${new Date().toLocaleTimeString()}`);
+      setSourceLabel(`Camera Capture · ${fps}fps`);
       stopCamera();
 
       if (profileId) {
@@ -218,7 +256,7 @@ export default function Measure({
         }).catch(() => {});
         setRecordedBlobId(clipId);
       }
-      setDetectMsg("Clip recorded offline! Mark Takeoff & Landing frames or tap Auto-Detect.");
+      setDetectMsg("Recording saved locally on device. Scrub frame-by-frame or run Auto-Detect.");
     };
     recorderRef.current = rec;
     rec.start();
@@ -234,16 +272,34 @@ export default function Measure({
   };
 
   const stepFrame = (deltaFrames: number) => {
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+      setIsPlaying(false);
+    }
     const step = deltaFrames / Math.max(15, fps);
     seekTo(currentSec + step);
+  };
+
+  const togglePlayback = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      void vid.play().catch(() => {});
+      setIsPlaying(true);
+    } else {
+      vid.pause();
+      setIsPlaying(false);
+    }
   };
 
   const runMotionAutoDetect = async () => {
     if (!videoRef.current || !videoUrl || detecting) return;
     setDetecting(true);
-    setDetectMsg("Scanning luminance spikes across frames...");
+    setDetectMsg("Scanning high-speed luminance deltas across frames...");
     try {
       const vid = videoRef.current;
+      vid.pause();
+      setIsPlaying(false);
       const totalDur = Number.isFinite(vid.duration) && vid.duration > 0.2 ? vid.duration : durationSec;
       const canvas = document.createElement("canvas");
       canvas.width = 64;
@@ -251,7 +307,7 @@ export default function Measure({
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) throw new Error("Canvas context unavailable");
 
-      const sampleCount = Math.min(48, Math.max(18, Math.floor(totalDur * 18)));
+      const sampleCount = Math.min(60, Math.max(20, Math.floor(totalDur * 22)));
       const samples: { timeSec: number; motionEnergy: number }[] = [];
       let prevPixels: Uint8ClampedArray | null = null;
 
@@ -261,7 +317,7 @@ export default function Measure({
         await new Promise<void>((res) => {
           const done = () => res();
           vid.addEventListener("seeked", done, { once: true });
-          window.setTimeout(done, 180);
+          window.setTimeout(done, 160);
         });
         ctx.drawImage(vid, 0, 0, 64, 64);
         const curr = ctx.getImageData(0, 0, 64, 64).data;
@@ -284,42 +340,87 @@ export default function Measure({
         setTakeoffSec(markers.takeoffCandidateSec);
         setLandingSec(markers.landingCandidateSec);
         seekTo(markers.takeoffCandidateSec);
-        setDetectMsg("Auto-Detect highlighted takeoff & landing frames. Fine-tune +-1 frame below.");
+        setDetectMsg("Auto-detected contact, takeoff, and landing frames. Adjust +-1f if needed.");
       } else {
-        setDetectMsg("Could not isolate clear quiet apex. Scrub frames manually below.");
+        setDetectMsg("Could not isolate a clean quiet apex. Set markers manually with -1f / +1f.");
       }
     } catch {
-      setDetectMsg("Auto-Detect skipped. Scrub manually with -1 / +1 Frame buttons.");
+      setDetectMsg("Auto-Detect skipped. Scrub frames manually with -1f / +1f buttons.");
     } finally {
       setDetecting(false);
     }
   };
 
+  const hasValidMarkers =
+    landingSec > takeoffSec + 0.04 &&
+    (testKind === "vertical" || (contactStartSec !== null && takeoffSec > contactStartSec + 0.04));
+
   const metrics = computeJumpMetrics({
     mode: protocol,
-    contactStartSec,
+    contactStartSec: testKind === "rsi" ? contactStartSec : null,
     takeoffSec,
     landingSec,
     bodyWeightKg,
   });
 
-  const handleSaveResult = async () => {
-    if (!onSaveJumpMeasurement || !profileId) return;
-    await onSaveJumpMeasurement({
-      profileId,
+  const handleSaveAttempt = async () => {
+    if (!hasValidMarkers || saving) return;
+    setSaving(true);
+    setSaveFeedback(null);
+    const nowIso = new Date().toISOString();
+    const entryBase: Omit<JumpMeasurementRecord, "id" | "syncStatus" | "manilaDate"> = {
+      profileId: profileId || "guest",
       protocol,
+      ...(testKind === "rsi" ? { boxHeightCm } : {}),
       heightCm: metrics.heightCm,
       heightIn: metrics.heightInches,
       flightTimeSec: metrics.flightTimeSec,
-      gctSec: metrics.gctSec,
-      rsi: metrics.rsi,
+      gctSec: testKind === "rsi" ? metrics.gctSec : null,
+      rsi: testKind === "rsi" ? metrics.rsi : null,
       peakPowerW: metrics.peakPowerW,
       fps,
       clipId: recordedBlobId,
-      note: detectMsg || `${PROTOCOL_LABELS[protocol].shortLabel} logged at ${fps}fps.`,
-      createdAt: new Date().toISOString(),
-    });
-    setSaveFeedback(`Saved ${metrics.heightCm} cm (${metrics.heightInches} in) to Progress -> ${PROTOCOL_LABELS[protocol].shortLabel}`);
+      note:
+        testKind === "rsi"
+          ? `Depth Jump (${boxHeightCm} cm box) · GCT ${metrics.gctMs ?? "-"}ms`
+          : `${PROTOCOL_LABELS[verticalVariant].shortLabel} · ${Math.round(metrics.flightTimeSec * 1000)}ms flight`,
+      createdAt: nowIso,
+    };
+
+    try {
+      if (onSaveJumpMeasurement && profileId) {
+        await onSaveJumpMeasurement(entryBase);
+      } else {
+        const guestEntry: JumpMeasurementRecord = {
+          ...entryBase,
+          id: `guest-jmp-${Date.now()}`,
+          manilaDate: getManilaDateKey(),
+          syncStatus: "pending",
+        };
+        const updated = [...guestMeasurements, guestEntry];
+        setGuestMeasurements(updated);
+        persistGuestMeasurements(updated);
+      }
+      setSaveFeedback(
+        testKind === "rsi"
+          ? `Saved RSI ${metrics.rsi?.toFixed(2) ?? "-"} (${boxHeightCm} cm box) to Results.`
+          : `Saved ${activeUnit === "in" ? `${metrics.heightInches.toFixed(1)} in` : `${metrics.heightCm.toFixed(1)} cm`} (${Math.round(metrics.flightTimeSec * 1000)} ms) to Results.`
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDiscard = () => {
+    stopCamera();
+    if (videoUrl) {
+      URL.revokeObjectURL(videoUrl);
+      setVideoUrl(null);
+    }
+    setRecordedBlobId(null);
+    setSaveFeedback(null);
+    setCardUrl(null);
+    setTab("tests");
   };
 
   const exportHudCard = () => {
@@ -331,39 +432,90 @@ export default function Measure({
 
     ctx.fillStyle = "#0b0d0a";
     ctx.fillRect(0, 0, 720, 420);
-    ctx.strokeStyle = "#22c55e";
+    ctx.strokeStyle = testKind === "rsi" ? "#22c55e" : "#f97316";
     ctx.lineWidth = 3;
     ctx.strokeRect(18, 18, 684, 384);
 
-    ctx.fillStyle = "#22c55e";
+    ctx.fillStyle = testKind === "rsi" ? "#22c55e" : "#f97316";
     ctx.font = "700 18px sans-serif";
-    ctx.fillText(`FA ZONE FLIGHT LAB · ${PROTOCOL_LABELS[protocol].label.toUpperCase()}`, 44, 66);
+    ctx.fillText(
+      testKind === "rsi"
+        ? `FA ZONE JUMP ANALYZER · DEPTH JUMP RSI (${boxHeightCm} CM BOX)`
+        : `FA ZONE JUMP ANALYZER · ${PROTOCOL_LABELS[protocol].label.toUpperCase()}`,
+      44,
+      66
+    );
 
     ctx.fillStyle = "#ffffff";
     ctx.font = "800 84px monospace";
-    ctx.fillText(`${metrics.heightCm.toFixed(1)} cm`, 44, 175);
+    if (testKind === "rsi" && metrics.rsi !== null) {
+      ctx.fillText(`RSI ${metrics.rsi.toFixed(2)}`, 44, 175);
+    } else {
+      const hero =
+        activeUnit === "in"
+          ? `${metrics.heightInches.toFixed(1)} in`
+          : `${metrics.heightCm.toFixed(1)} cm`;
+      ctx.fillText(hero, 44, 175);
+    }
 
     ctx.fillStyle = "#9ba399";
-    ctx.font = "600 28px monospace";
-    ctx.fillText(`${metrics.heightInches.toFixed(1)} in · Flight ${metrics.flightTimeSec.toFixed(3)}s`, 44, 224);
-
-    if (metrics.rsi !== null && metrics.gctMs !== null) {
-      ctx.fillStyle = "#f59e0b";
-      ctx.fillText(`GCT: ${metrics.gctMs} ms · RSI: ${metrics.rsi.toFixed(2)}`, 44, 276);
-    } else if (metrics.peakPowerW !== null) {
-      ctx.fillStyle = "#22c55e";
-      ctx.fillText(`Estimated Peak Power: ${metrics.peakPowerW} W`, 44, 276);
+    ctx.font = "600 26px monospace";
+    const flightMsText = `${Math.round(metrics.flightTimeSec * 1000)} ms flight`;
+    const htText =
+      activeUnit === "in"
+        ? `${metrics.heightInches.toFixed(1)} in`
+        : `${metrics.heightCm.toFixed(1)} cm`;
+    if (testKind === "rsi" && metrics.gctMs !== null) {
+      ctx.fillText(`GCT ${metrics.gctMs} ms · ${flightMsText} · ${htText}`, 44, 226);
+    } else {
+      ctx.fillText(`${flightMsText} · ${metrics.heightInches.toFixed(1)} in (${metrics.heightCm.toFixed(1)} cm)`, 44, 226);
     }
 
     ctx.fillStyle = "#7b8479";
     ctx.font = "500 16px sans-serif";
-    ctx.fillText("Offline Jump Kinematics · Thunderbird, North Caloocan", 44, 368);
+    ctx.fillText(`Frame-Accurate Offline Kinematics · ${fps} fps · recordings kept on device`, 44, 368);
 
     setCardUrl(canvas.toDataURL("image/png"));
   };
 
+  // Summary counts for Picker cards
+  const todayIso = getManilaDateKey();
+  const vertToday = effectiveMeasurements.filter(
+    (m) => m.protocol !== "drop_rsi" && m.manilaDate === todayIso
+  );
+  const vertTodayBest =
+    vertToday.length > 0 ? Math.max(...vertToday.map((m) => m.heightCm)) : null;
+
+  const rsiToday = effectiveMeasurements.filter(
+    (m) => m.protocol === "drop_rsi" && m.manilaDate === todayIso && typeof m.rsi === "number"
+  );
+  const rsiTodayBest =
+    rsiToday.length > 0 ? Math.max(...rsiToday.map((m) => m.rsi ?? 0)) : null;
+
+  const flightMs = Math.round(metrics.flightTimeSec * 1000);
+  const currentFrame = Math.max(0, Math.round(currentSec * fps));
+  const boxDisplay = (cm: number) =>
+    activeUnit === "in" ? `${Math.round(cm / 2.54)} in` : `${cm} cm`;
+
+  // Position helpers on timeline (0..100%)
+  const pctAt = (t: number) => `${Math.max(0, Math.min(100, (t / Math.max(0.2, durationSec)) * 100)).toFixed(1)}%`;
+
+  // Demo visual phase helper when no <video> blob is active
+  const demoPhaseLabel = (() => {
+    if (testKind === "rsi" && contactStartSec !== null && currentSec < takeoffSec && currentSec >= contactStartSec) {
+      return "Ground Contact Phase";
+    }
+    if (currentSec >= takeoffSec && currentSec <= landingSec) {
+      return "Flight Phase (Airborne)";
+    }
+    if (currentSec > landingSec) {
+      return "Landing Absorption";
+    }
+    return testKind === "rsi" ? "Box Drop Approach" : "Countermovement Setup";
+  })();
+
   return (
-    <div className={embedded ? "app-section" : "page"} style={embedded ? undefined : { maxWidth: "68rem" }}>
+    <div className={embedded ? "app-section" : "page"} style={embedded ? undefined : { maxWidth: "56rem" }}>
       {!embedded && go && (
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "0.75rem" }}>
           <button type="button" className="flow-back" onClick={() => go("home")} style={{ margin: 0 }}>
@@ -375,47 +527,255 @@ export default function Measure({
         </div>
       )}
 
-      <div className="analyzer-shell">
-        <div className="analyzer-left">
-          {/* Protocol & FPS Bar */}
-          <div className="dcard" style={{ display: "grid", gap: "0.85rem" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-              <div>
-                <span className="eyebrow" style={{ margin: 0 }}>Compare Matching Tests Only</span>
-                <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.2rem", fontWeight: 800 }}>Jump &amp; RSI Analyzer</h2>
+      <div className="ja-shell">
+        {/* Top Analyzer Header + Segmented View Tabs + Unit Toggle */}
+        <header className="ja-topbar">
+          <div>
+            <h1 className="ja-title">Jump Analyzer</h1>
+            <p className="muted" style={{ margin: "0.15rem 0 0", fontSize: "0.84rem" }}>
+              Pick a test and mark takeoff &amp; landing to the exact frame.
+            </p>
+          </div>
+
+          <div className="ja-topbar-controls">
+            <div className="ja-nav-pills" role="tablist" aria-label="Jump Analyzer views">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "tests"}
+                className={`ja-nav-pill ${tab === "tests" ? "is-active" : ""}`}
+                onClick={() => setTab("tests")}
+              >
+                Tests
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "capture"}
+                className={`ja-nav-pill ${tab === "capture" ? "is-active" : ""}`}
+                onClick={() => {
+                  if (tab !== "capture") openTestCapture(testKind);
+                }}
+              >
+                Analyze
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "results"}
+                className={`ja-nav-pill ${tab === "results" ? "is-active" : ""}`}
+                onClick={() => setTab("results")}
+              >
+                Results ({effectiveMeasurements.length})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="mini-pill"
+              onClick={toggleUnit}
+              title="Switch Metric (cm) or Imperial (in)"
+            >
+              {activeUnit === "cm" ? "Unit: cm" : "Unit: in"}
+            </button>
+          </div>
+        </header>
+
+        {/* VIEW 1: TWO-TEST HOME PICKER (Tests) */}
+        {tab === "tests" && (
+          <div className="ja-picker-stack">
+            {/* TEST VERTICAL CARD */}
+            <div
+              role="button"
+              tabIndex={0}
+              className="ja-mode-card ja-mode-card--vert"
+              onClick={() => openTestCapture("vertical")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  openTestCapture("vertical");
+                }
+              }}
+            >
+              <div className="ja-mode-card__top">
+                <span className="ja-mode-badge ja-mode-badge--vert">
+                  <Icon name="jump" size={20} />
+                </span>
+                <span className="ja-mode-tag">2 Markers · Takeoff &amp; Landing</span>
               </div>
-              <label className="compact-select">
-                <span>FPS</span>
-                <select value={fps} onChange={(e) => setFps(Number(e.target.value))}>
-                  <option value={30}>30 fps</option>
-                  <option value={60}>60 fps</option>
-                  <option value={120}>120 fps</option>
-                  <option value={240}>240 fps</option>
-                </select>
-              </label>
+
+              <div className="ja-mode-card__body">
+                <h2>Test Vertical</h2>
+                <p>
+                  Two markers: takeoff and landing. Flight time becomes jump height.
+                </p>
+              </div>
+
+              <div
+                className="ja-inline-choices"
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              >
+                {(["cmj", "approach_2ft", "approach_1ft"] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`mini-pill ${verticalVariant === v ? "is-active" : ""}`}
+                    onClick={() => setVerticalVariant(v)}
+                  >
+                    {PROTOCOL_LABELS[v].shortLabel}
+                  </button>
+                ))}
+              </div>
+
+              <div className="ja-mode-card__foot">
+                <span>
+                  {vertToday.length === 0
+                    ? "No attempts today"
+                    : `${vertToday.length} ${vertToday.length === 1 ? "attempt" : "attempts"} today · Best ${
+                        activeUnit === "in" && vertTodayBest !== null
+                          ? `${(vertTodayBest / 2.54).toFixed(1)} in`
+                          : `${vertTodayBest?.toFixed(1)} cm`
+                      }`}
+                </span>
+                <span className="ja-mode-go">
+                  Start Vertical <Icon name="chevron" size={16} />
+                </span>
+              </div>
             </div>
 
-            <div className="week-tabs">
-              {VALID_JUMP_PROTOCOLS.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className={`mini-pill ${protocol === p ? "is-active" : ""}`}
-                  onClick={() => {
-                    setProtocol(p);
-                    if (p !== "drop_rsi") setContactStartSec(null);
-                  }}
-                >
-                  {PROTOCOL_LABELS[p].shortLabel}
+            {/* TEST RSI CARD (DEPTH JUMP AT CHOSEN BOX HEIGHT) */}
+            <div
+              role="button"
+              tabIndex={0}
+              className="ja-mode-card ja-mode-card--rsi"
+              onClick={() => openTestCapture("rsi", boxHeightCm)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  openTestCapture("rsi", boxHeightCm);
+                }
+              }}
+            >
+              <div className="ja-mode-card__top">
+                <span className="ja-mode-badge ja-mode-badge--rsi">
+                  <Icon name="zap" size={20} />
+                </span>
+                <span className="ja-mode-tag">3 Markers · GCT, Flight &amp; RSI</span>
+              </div>
+
+              <div className="ja-mode-card__body">
+                <h2>Test RSI (Depth Jump)</h2>
+                <p>
+                  Drop, rebound, land. Contact time against flight time gives your Reactive Strength Index at your chosen box height.
+                </p>
+              </div>
+
+              <div
+                className="ja-box-picker"
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+              >
+                <span className="ja-box-picker__label">Box Height:</span>
+                <div className="ja-inline-choices">
+                  {BOX_HEIGHT_PRESETS_CM.map((cm) => (
+                    <button
+                      key={cm}
+                      type="button"
+                      className={`mini-pill ${boxHeightCm === cm ? "is-active" : ""}`}
+                      onClick={() => setBoxHeightCm(cm)}
+                    >
+                      {boxDisplay(cm)}
+                    </button>
+                  ))}
+                  <label className="ja-custom-box">
+                    <span className="sr-only">Custom box height in cm</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={120}
+                      aria-label="Custom box height in cm"
+                      value={boxHeightCm}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) setBoxHeightCm(Math.max(10, Math.min(120, Math.round(val))));
+                      }}
+                    />
+                    <span>cm</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="ja-mode-card__foot">
+                <span>
+                  {rsiToday.length === 0
+                    ? "No attempts today"
+                    : `${rsiToday.length} ${rsiToday.length === 1 ? "attempt" : "attempts"} today · Best ${rsiTodayBest?.toFixed(2)}`}
+                </span>
+                <span className="ja-mode-go" style={{ color: "var(--fa-green)" }}>
+                  Start {boxDisplay(boxHeightCm)} RSI <Icon name="chevron" size={16} />
+                </span>
+              </div>
+            </div>
+
+            <div className="ja-privacy-note">
+              <Icon name="shield" size={16} />
+              <span>
+                High-speed camera up to 240fps offline. Video clips remain on your device; only jump height, flight time, ground contact, and RSI numbers sync to your account.
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* VIEW 2: INTERACTIVE CAPTURE & FRAME-ACCURATE REVIEW */}
+        {tab === "capture" && (
+          <div className="ja-capture">
+            <div className="ja-capture-head">
+              <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
+                <button type="button" className="mini-pill" onClick={() => setTab("tests")}>
+                  ← Tests
                 </button>
-              ))}
+                <span className={`inline-status-chip ${testKind === "rsi" ? "" : "inline-status-chip--warn"}`}>
+                  {testKind === "rsi"
+                    ? `Depth Jump RSI · ${boxDisplay(boxHeightCm)} box`
+                    : `Vertical Jump · ${PROTOCOL_LABELS[verticalVariant].shortLabel}`}
+                </span>
+              </div>
+
+              <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                {testKind === "rsi" && (
+                  <label className="compact-select">
+                    <span>Box</span>
+                    <select
+                      value={boxHeightCm}
+                      onChange={(e) => setBoxHeightCm(Number(e.target.value))}
+                    >
+                      {BOX_HEIGHT_PRESETS_CM.map((cm) => (
+                        <option key={cm} value={cm}>
+                          {boxDisplay(cm)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <label className="compact-select">
+                  <span>Capture</span>
+                  <select value={fps} onChange={(e) => setFps(Number(e.target.value))}>
+                    <option value={30}>30 fps</option>
+                    <option value={60}>60 fps</option>
+                    <option value={120}>120 fps</option>
+                    <option value={240}>240 fps</option>
+                  </select>
+                </label>
+              </div>
             </div>
 
-            {/* Source Picker */}
-            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            {/* Video Input Controls */}
+            <div className="ja-source-bar">
               {!cameraActive ? (
                 <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={startCamera}>
-                  <Icon name="video" size={15} /> Film Live Jump
+                  <Icon name="video" size={15} /> Film Live ({fps}fps)
                 </button>
               ) : (
                 <button type="button" className="fa-btn fa-btn--ghost fa-btn--small" onClick={stopCamera}>
@@ -424,36 +784,35 @@ export default function Measure({
               )}
 
               <label className="fa-btn fa-btn--ghost fa-btn--small" style={{ cursor: "pointer" }}>
-                Upload Video
+                <Icon name="upload" size={15} /> Upload Slow-Mo Video
                 <input type="file" accept="video/*" onChange={handleUploadFile} style={{ display: "none" }} />
               </label>
 
-              {PRESET_CLIPS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className="mini-pill"
-                  onClick={() => loadPreset(c)}
-                >
-                  {c.label}
-                </button>
-              ))}
+              <button
+                type="button"
+                className="mini-pill"
+                onClick={() => loadCalibratedDemo(testKind, boxHeightCm)}
+              >
+                Reset Sample ({testKind === "rsi" ? "2.97 RSI" : "55.9 cm"})
+              </button>
             </div>
 
             {cameraError && <p className="field-error" style={{ margin: 0 }}>{cameraError}</p>}
 
-            {/* Video Stage */}
-            <div className="analyzer-stage">
+            {/* Video Stage + Floating Telemetry HUD Overlay (Matching Screenshots 2 & Image 2) */}
+            <div className="ja-stage">
               {cameraActive ? (
-                <div style={{ display: "grid", gap: "0.6rem" }}>
-                  <video ref={liveVideoRef} playsInline muted className="analyzer-video" />
-                  <button
-                    type="button"
-                    className={`fa-btn ${isRecording ? "fa-btn--danger-ghost" : "fa-btn--primary"}`}
-                    onClick={toggleRecording}
-                  >
-                    {isRecording ? "Stop Recording Jump Clip" : "Start Recording Now"}
-                  </button>
+                <div className="ja-camera-live">
+                  <video ref={liveVideoRef} playsInline muted className="ja-video" />
+                  <div className="ja-camera-controls">
+                    <button
+                      type="button"
+                      className={`fa-btn ${isRecording ? "fa-btn--danger-ghost" : "fa-btn--primary"}`}
+                      onClick={toggleRecording}
+                    >
+                      {isRecording ? "Stop & Analyze Clip" : "Start Recording Jump"}
+                    </button>
+                  </div>
                 </div>
               ) : videoUrl ? (
                 <video
@@ -461,163 +820,273 @@ export default function Measure({
                   src={videoUrl}
                   playsInline
                   muted
-                  controls
+                  onEnded={() => setIsPlaying(false)}
                   onLoadedMetadata={(e) => {
-                    const d = e.currentTarget.duration;
-                    if (Number.isFinite(d) && d > 0) setDurationSec(d);
+                    const vid = e.currentTarget;
+                    const d = vid.duration;
+                    if (Number.isFinite(d) && d > 0) {
+                      setDurationSec(d);
+                    } else if (d === Infinity) {
+                      vid.currentTime = 1e7;
+                      vid.ontimeupdate = () => {
+                        vid.ontimeupdate = null;
+                        if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                          setDurationSec(vid.duration);
+                        }
+                        vid.currentTime = 0;
+                      };
+                    }
                   }}
                   onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
-                  className="analyzer-video"
+                  className="ja-video"
                 />
               ) : (
-                <div className="analyzer-placeholder">
+                <div className="ja-demo-stage">
                   <img
-                    src="/assets/photos/jump-analyzer-court.jpg"
-                    alt="FA Zone Vertical Jump Testing Frame"
-                    className="analyzer-placeholder__img"
+                    src="/assets/photos/court.jpg"
+                    alt="FA Zone Jump Testing Floor"
+                    className="ja-demo-stage__bg"
                   />
-                  <div className="analyzer-placeholder__overlay">
-                    <strong>{sourceLabel}</strong>
-                    <span>Load live camera, choose a local clip, or test a calibrated sample above. Works 100% offline.</span>
+                  <div className="ja-demo-stage__meta">
+                    <span className="ja-demo-pill">{sourceLabel}</span>
+                    <span className="ja-demo-phase">{demoPhaseLabel}</span>
                   </div>
+                </div>
+              )}
+
+              {/* Floating Frosted Metrics HUD Over Bottom of Video Stage */}
+              {!cameraActive && (
+                <div className="ja-hud-overlay" aria-live="polite">
+                  {testKind === "vertical" ? (
+                    <div className="ja-hud-stack">
+                      <span className="ja-hud-label">JUMP HEIGHT</span>
+                      <div className="ja-hud-hero ja-hud-hero--vert">
+                        <strong>
+                          {activeUnit === "in"
+                            ? metrics.heightInches.toFixed(1)
+                            : metrics.heightCm.toFixed(1)}
+                        </strong>
+                        <span>{activeUnit === "in" ? "in" : "cm"}</span>
+                      </div>
+                      <div className="ja-hud-row">
+                        <div className="ja-hud-tile">
+                          <span>FLIGHT TIME</span>
+                          <strong>{flightMs} ms</strong>
+                        </div>
+                        {metrics.peakPowerW !== null && (
+                          <div className="ja-hud-tile">
+                            <span>PEAK POWER</span>
+                            <strong>{metrics.peakPowerW} W</strong>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="ja-hud-stack">
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                        <span className="ja-hud-label">RSI</span>
+                        <span className="ja-hud-label">{boxDisplay(boxHeightCm)} box</span>
+                      </div>
+                      <div className="ja-hud-hero ja-hud-hero--rsi">
+                        <strong>{metrics.rsi !== null ? metrics.rsi.toFixed(2) : "—"}</strong>
+                      </div>
+                      <div className="ja-hud-row ja-hud-row--3">
+                        <div className="ja-hud-tile">
+                          <span>GROUND CONTACT</span>
+                          <strong>{metrics.gctMs !== null ? `${metrics.gctMs} ms` : "—"}</strong>
+                        </div>
+                        <div className="ja-hud-tile">
+                          <span>FLIGHT TIME</span>
+                          <strong>{flightMs} ms</strong>
+                        </div>
+                        <div className="ja-hud-tile">
+                          <span>JUMP HEIGHT</span>
+                          <strong>
+                            {activeUnit === "in"
+                              ? `${metrics.heightInches.toFixed(1)} in`
+                              : `${metrics.heightCm.toFixed(1)} cm`}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            {/* Frame-by-frame Scrub & Mark Controls */}
-            <div className="scrubber-panel">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
-                <span style={{ fontFamily: "var(--fa-mono)", fontSize: "0.84rem" }}>
-                  Frame Time: <strong>{currentSec.toFixed(3)}s</strong>
+            {/* Frame-Accurate Scrubber & Marker Controls */}
+            <div className="dcard ja-scrubber-card">
+              <div className="ja-frame-bar">
+                <span className="ja-frame-readout">
+                  Frame <strong>{currentFrame}</strong> · {currentSec.toFixed(3)}s{" "}
+                  <small className="muted">@ {fps}fps</small>
                 </span>
-                <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
-                  <button type="button" className="mini-pill" onClick={() => stepFrame(-1)}>-1 Frame</button>
-                  <button type="button" className="mini-pill" onClick={() => stepFrame(1)}>+1 Frame</button>
+                <div className="ja-step-btns">
+                  <button type="button" className="mini-pill" onClick={() => stepFrame(-5)}>
+                    -5f
+                  </button>
+                  <button type="button" className="mini-pill" onClick={() => stepFrame(-1)}>
+                    -1f
+                  </button>
                   {videoUrl && (
-                    <button type="button" className="mini-pill is-active" disabled={detecting} onClick={runMotionAutoDetect}>
-                      {detecting ? "Scanning..." : "Auto-Detect Frames"}
+                    <button type="button" className="mini-pill is-active" onClick={togglePlayback}>
+                      {isPlaying ? "Pause" : "Play"}
+                    </button>
+                  )}
+                  <button type="button" className="mini-pill" onClick={() => stepFrame(1)}>
+                    +1f
+                  </button>
+                  <button type="button" className="mini-pill" onClick={() => stepFrame(5)}>
+                    +5f
+                  </button>
+                  {videoUrl && (
+                    <button
+                      type="button"
+                      className="mini-pill is-active"
+                      disabled={detecting}
+                      onClick={runMotionAutoDetect}
+                    >
+                      {detecting ? "Scanning..." : "Auto-Detect"}
                     </button>
                   )}
                 </div>
               </div>
 
-              <input
-                type="range"
-                min={0}
-                max={durationSec}
-                step={1 / Math.max(30, fps)}
-                value={currentSec}
-                onChange={(e) => seekTo(Number(e.target.value))}
-                style={{ width: "100%", accentColor: "#22c55e" }}
-              />
+              <div className="ja-timeline-wrap">
+                <div className="ja-marker-track" aria-hidden="true">
+                  {testKind === "rsi" && contactStartSec !== null && (
+                    <span
+                      className="ja-marker-pin ja-marker-pin--touch"
+                      style={{ left: pctAt(contactStartSec) }}
+                      title={`Box Touch: ${contactStartSec.toFixed(3)}s`}
+                    />
+                  )}
+                  <span
+                    className="ja-marker-pin ja-marker-pin--takeoff"
+                    style={{ left: pctAt(takeoffSec) }}
+                    title={`Takeoff: ${takeoffSec.toFixed(3)}s`}
+                  />
+                  <span
+                    className="ja-marker-pin ja-marker-pin--landing"
+                    style={{ left: pctAt(landingSec) }}
+                    title={`Landing: ${landingSec.toFixed(3)}s`}
+                  />
+                </div>
+                <input
+                  type="range"
+                  aria-label="Frame timeline scrubber"
+                  min={0}
+                  max={durationSec}
+                  step={1 / Math.max(30, fps)}
+                  value={currentSec}
+                  onChange={(e) => seekTo(Number(e.target.value))}
+                  style={{ width: "100%", accentColor: testKind === "rsi" ? "#22c55e" : "#f97316" }}
+                />
+              </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(9rem, 1fr))", gap: "0.5rem" }}>
-                {protocol === "drop_rsi" && (
+              <div className="ja-marker-actions">
+                {testKind === "rsi" && (
                   <button
                     type="button"
-                    className="fa-btn fa-btn--ghost fa-btn--small"
+                    className="ja-mark-btn is-touch"
                     onClick={() => setContactStartSec(Math.round(currentSec * 1000) / 1000)}
                   >
-                    T1 Touch ({contactStartSec !== null ? `${contactStartSec.toFixed(3)}s` : "Unset"})
+                    <span>Set Initial Contact</span>
+                    <strong>{contactStartSec !== null ? `${contactStartSec.toFixed(3)}s` : "Unset"}</strong>
                   </button>
                 )}
                 <button
                   type="button"
-                  className="fa-btn fa-btn--ghost fa-btn--small"
+                  className="ja-mark-btn is-takeoff"
                   onClick={() => setTakeoffSec(Math.round(currentSec * 1000) / 1000)}
                 >
-                  T2 Takeoff ({takeoffSec.toFixed(3)}s)
+                  <span>{testKind === "rsi" ? "Set Rebound Takeoff" : "Set Takeoff"}</span>
+                  <strong>{takeoffSec.toFixed(3)}s</strong>
                 </button>
                 <button
                   type="button"
-                  className="fa-btn fa-btn--ghost fa-btn--small"
+                  className="ja-mark-btn is-landing"
                   onClick={() => setLandingSec(Math.round(currentSec * 1000) / 1000)}
                 >
-                  T3 Landing ({landingSec.toFixed(3)}s)
+                  <span>Set Landing</span>
+                  <strong>{landingSec.toFixed(3)}s</strong>
                 </button>
               </div>
 
-              {detectMsg && <p className="muted" style={{ margin: 0, fontSize: "0.8rem" }}>{detectMsg}</p>}
-            </div>
-          </div>
-        </div>
+              {!hasValidMarkers && (
+                <p className="field-error" style={{ margin: 0 }}>
+                  {testKind === "rsi"
+                    ? "Keep markers in chronological order: Initial Contact < Rebound Takeoff < Final Landing."
+                    : "Landing timestamp must come after Takeoff timestamp."}
+                </p>
+              )}
 
-        {/* Right Telemetry Panel */}
-        <aside className="analyzer-right dcard" style={{ display: "grid", gap: "1rem", alignContent: "start" }}>
-          <span className="eyebrow" style={{ margin: 0 }}>Kinematic Readout ({PROTOCOL_LABELS[protocol].shortLabel})</span>
-
-          <div className="readout-big">
-            <strong>
-              {lengthUnit === "in"
-                ? `${metrics.heightInches.toFixed(1)} in`
-                : `${metrics.heightCm.toFixed(1)} cm`}
-            </strong>
-            <span className="muted" style={{ fontFamily: "var(--fa-mono)" }}>
-              {lengthUnit === "in"
-                ? `${metrics.heightCm.toFixed(1)} cm · ${metrics.flightTimeSec.toFixed(3)}s flight`
-                : `${metrics.heightInches.toFixed(1)} in · ${metrics.flightTimeSec.toFixed(3)}s flight`}
-            </span>
-          </div>
-
-          <div className="recap-stats">
-            <div>
-              <span>Peak Power</span>
-              <strong style={{ color: "var(--fa-green)" }}>
-                {metrics.peakPowerW ? `${metrics.peakPowerW} W` : "-"}
-              </strong>
+              {detectMsg && (
+                <p className="muted" style={{ margin: 0, fontSize: "0.8rem" }}>
+                  {detectMsg}
+                </p>
+              )}
             </div>
-            <div>
-              <span>Ground Contact</span>
-              <strong style={{ color: metrics.gctMs && metrics.gctMs <= 200 ? "var(--fa-green)" : "#fbbf24" }}>
-                {metrics.gctMs !== null ? `${metrics.gctMs} ms` : "N/A"}
-              </strong>
-            </div>
-            <div>
-              <span>RSI Score</span>
-              <strong>{metrics.rsi !== null ? metrics.rsi.toFixed(2) : "N/A"}</strong>
-            </div>
-          </div>
 
-          {onSaveJumpMeasurement && profileId ? (
-            <button
-              type="button"
-              className="fa-btn fa-btn--primary fa-btn--block"
-              onClick={handleSaveResult}
-            >
-              <Icon name="check" size={17} />
-              Save to {PROTOCOL_LABELS[protocol].shortLabel} Progress
-            </button>
-          ) : (
-            go && (
+            {/* Bottom Discard & Save Action Row (Matching Screenshot 2) */}
+            <div className="ja-save-row">
+              <button type="button" className="fa-btn fa-btn--ghost" onClick={handleDiscard}>
+                Discard
+              </button>
               <button
                 type="button"
-                className="fa-btn fa-btn--primary fa-btn--block"
-                onClick={() => go("app")}
+                className="fa-btn fa-btn--primary"
+                disabled={!hasValidMarkers || saving}
+                onClick={() => void handleSaveAttempt()}
               >
-                Sign In to Save Progress
+                {saving ? "Saving..." : "Save Attempt"}
               </button>
-            )
-          )}
-
-          <button type="button" className="fa-btn fa-btn--ghost fa-btn--block" onClick={exportHudCard}>
-            <Icon name="download" size={16} /> Export HUD Share Card (PNG)
-          </button>
-
-          {saveFeedback && (
-            <p role="status" style={{ margin: 0, color: "var(--fa-green)", fontSize: "0.82rem" }}>
-              {saveFeedback}
-            </p>
-          )}
-
-          {cardUrl && (
-            <div style={{ display: "grid", gap: "0.5rem" }}>
-              <img src={cardUrl} alt="FA Zone Flight HUD Card" style={{ width: "100%", borderRadius: "0.5rem", border: "1px solid var(--fa-border)" }} />
-              <a href={cardUrl} download={`fazone-jump-${metrics.heightCm}cm.png`} className="mini-pill is-active" style={{ textAlign: "center", justifyContent: "center" }}>
-                Download PNG Card
-              </a>
             </div>
-          )}
-        </aside>
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+              <button type="button" className="mini-pill" onClick={exportHudCard}>
+                <Icon name="download" size={14} /> Export HUD Card (PNG)
+              </button>
+              {saveFeedback && (
+                <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+                  <span style={{ color: "var(--fa-green)", fontSize: "0.84rem", fontWeight: 600 }}>
+                    {saveFeedback}
+                  </span>
+                  <button type="button" className="mini-pill is-active" onClick={() => setTab("results")}>
+                    View Results →
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {cardUrl && (
+              <div className="dcard" style={{ display: "grid", gap: "0.6rem" }}>
+                <img
+                  src={cardUrl}
+                  alt="FA Zone Jump Telemetry HUD Card"
+                  style={{ width: "100%", borderRadius: "0.5rem", border: "1px solid var(--fa-border)" }}
+                />
+                <a
+                  href={cardUrl}
+                  download={`fazone-${testKind}-${metrics.heightCm}cm.png`}
+                  className="mini-pill is-active"
+                  style={{ justifyContent: "center" }}
+                >
+                  Download PNG Card
+                </a>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* VIEW 3: INTERACTIVE RESULTS & LIKE-FOR-LIKE BOX CHARTS (Screens 3 & 4) */}
+        {tab === "results" && (
+          <JumpResultsView
+            measurements={effectiveMeasurements}
+            lengthUnit={activeUnit}
+            onStartTest={(kind, boxCm) => openTestCapture(kind, boxCm)}
+          />
+        )}
       </div>
     </div>
   );

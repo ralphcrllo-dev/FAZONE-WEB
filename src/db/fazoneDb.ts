@@ -2,7 +2,7 @@
 // Stores account verification metadata, multi-tier profiles, completed workouts,
 // jump analyzer measurements, recovery check-ins, local camera clips, and sync queue.
 
-import type { AthleteTier, EquipmentTrack, JumpProtocol } from "../../shared/catalog";
+import { VALID_EQUIPMENT_TRACKS, type AthleteTier, type EquipmentTrack, type JumpProtocol } from "../../shared/catalog";
 
 export type WeightUnit = "kg" | "lb";
 export type LengthUnit = "cm" | "in";
@@ -105,6 +105,7 @@ export interface JumpMeasurementRecord {
   profileId: string;
   manilaDate: string;
   protocol: JumpProtocol;
+  boxHeightCm?: number | null;
   heightCm: number;
   heightIn: number;
   flightTimeSec: number;
@@ -565,6 +566,77 @@ export async function hydrateFromRemoteAccount(
   }
 }
 
+const MAX_SYNC_SEGMENT_BYTES = 20 * 1024;
+
+function compactWorkoutForSync(w: WorkoutSessionRecord): WorkoutSessionRecord {
+  return {
+    ...w,
+    syncStatus: "synced",
+    exercises: (w.exercises ?? []).map((ex) => ({
+      ...ex,
+      sets: Array.isArray(ex.sets) ? ex.sets.slice(0, 12) : [],
+    })),
+  };
+}
+
+export function buildBoundedSyncPayload(
+  profile: AthleteProfileLocal | null | undefined,
+  workouts: WorkoutSessionRecord[],
+  jumps: JumpMeasurementRecord[],
+  checkins: RecoveryCheckinRecord[]
+): {
+  trainingState: Record<string, unknown>;
+  recoveryState: Record<string, unknown>;
+} {
+  let workoutLimit = Math.min(25, workouts.length);
+  let jumpLimit = Math.min(40, jumps.length);
+  let includeExercises = true;
+
+  let trainingState: Record<string, unknown> = {
+    profile,
+    workouts: workouts.slice(0, workoutLimit).map(compactWorkoutForSync),
+    jumps: jumps.slice(-jumpLimit).map((j) => ({ ...j, syncStatus: "synced" })),
+  };
+
+  // Fit within 20 KB so multi-month athletes never trip the 24 KB API limit
+  while (JSON.stringify(trainingState).length > MAX_SYNC_SEGMENT_BYTES) {
+    if (workoutLimit > 6) {
+      workoutLimit = Math.max(6, Math.floor(workoutLimit * 0.6));
+    } else if (jumpLimit > 10) {
+      jumpLimit = Math.max(10, Math.floor(jumpLimit * 0.6));
+    } else if (includeExercises) {
+      includeExercises = false;
+    } else if (workoutLimit > 1) {
+      workoutLimit -= 1;
+    } else if (jumpLimit > 1) {
+      jumpLimit -= 1;
+    } else {
+      break;
+    }
+
+    trainingState = {
+      profile,
+      workouts: workouts.slice(0, workoutLimit).map((w) =>
+        includeExercises ? compactWorkoutForSync(w) : { ...compactWorkoutForSync(w), exercises: [] }
+      ),
+      jumps: jumps.slice(-jumpLimit).map((j) => ({ ...j, syncStatus: "synced" })),
+    };
+  }
+
+  let checkinLimit = Math.min(30, checkins.length);
+  let recoveryState: Record<string, unknown> = {
+    checkins: checkins.slice(-checkinLimit).map((c) => ({ ...c, syncStatus: "synced" })),
+  };
+  while (JSON.stringify(recoveryState).length > MAX_SYNC_SEGMENT_BYTES && checkinLimit > 1) {
+    checkinLimit = Math.max(1, Math.floor(checkinLimit * 0.65));
+    recoveryState = {
+      checkins: checkins.slice(-checkinLimit).map((c) => ({ ...c, syncStatus: "synced" })),
+    };
+  }
+
+  return { trainingState, recoveryState };
+}
+
 export async function flushOfflineSyncQueue(
   profileId: string,
   syncFn: (payload: {
@@ -592,16 +664,8 @@ export async function flushOfflineSyncQueue(
   }
 
   const profile = await idbGet<AthleteProfileLocal>("athlete_profiles", profileId);
-  await syncFn({
-    trainingState: {
-      profile,
-      workouts: workouts.slice(0, 60).map((w) => ({ ...w, syncStatus: "synced" })),
-      jumps: jumps.slice(-60).map((j) => ({ ...j, syncStatus: "synced" })),
-    },
-    recoveryState: {
-      checkins: checkins.slice(-30).map((c) => ({ ...c, syncStatus: "synced" })),
-    },
-  });
+  const boundedPayload = buildBoundedSyncPayload(profile, workouts, jumps, checkins);
+  await syncFn(boundedPayload);
 
   for (const w of pendingWorkouts) {
     await idbPut("workout_sessions", { ...w, syncStatus: "synced" } as unknown as Record<string, unknown>, "id");
@@ -653,17 +717,53 @@ export async function exportBackupJson(profileId: string): Promise<string> {
 }
 
 export async function importBackupJson(profileId: string, rawJson: string): Promise<{ workoutsImported: number; jumpsImported: number; checkinsImported: number }> {
+  if (rawJson.length > 2 * 1024 * 1024) {
+    throw new Error("Backup file exceeds the 2 MB import limit.");
+  }
   const parsed = JSON.parse(rawJson) as Partial<FazoneBackupSnapshot>;
-  if (!parsed || parsed.schemaVersion !== 1 || !parsed.profile || typeof parsed.profile !== "object") {
+  if (!parsed || parsed.schemaVersion !== 1 || !parsed.profile || typeof parsed.profile !== "object" || Array.isArray(parsed.profile)) {
     throw new Error("Invalid FA Zone backup file.");
   }
   const current = await idbGet<AthleteProfileLocal>("athlete_profiles", profileId);
   if (!current) {
     throw new Error("Sign into your active profile before restoring a backup.");
   }
+  const pSrc = parsed.profile as Partial<AthleteProfileLocal>;
+  const safeTier = pSrc.tier === "beginner" || pSrc.tier === "intermediate" || pSrc.tier === "advanced" ? pSrc.tier : current.tier;
+  const safeTrack =
+    typeof pSrc.equipmentTrack === "string" && (VALID_EQUIPMENT_TRACKS as readonly string[]).includes(pSrc.equipmentTrack)
+      ? (pSrc.equipmentTrack as EquipmentTrack)
+      : current.equipmentTrack;
+  const safeWeek = pSrc.currentWeek === 1 || pSrc.currentWeek === 2 || pSrc.currentWeek === 3 || pSrc.currentWeek === 4 ? pSrc.currentWeek : current.currentWeek;
+  const safeDay = pSrc.currentDay === 1 || pSrc.currentDay === 2 || pSrc.currentDay === 3 || pSrc.currentDay === 4 || pSrc.currentDay === 5 ? pSrc.currentDay : current.currentDay;
+
   const restoredProfile: AthleteProfileLocal = {
     ...current,
-    ...parsed.profile,
+    tier: safeTier,
+    equipmentTrack: safeTrack,
+    fullName: typeof pSrc.fullName === "string" && pSrc.fullName.trim().length >= 2 ? pSrc.fullName.trim().slice(0, 80) : current.fullName,
+    age: typeof pSrc.age === "number" && Number.isFinite(pSrc.age) && pSrc.age >= 4 && pSrc.age <= 99 ? Math.round(pSrc.age) : current.age,
+    heightCm: typeof pSrc.heightCm === "number" && Number.isFinite(pSrc.heightCm) && pSrc.heightCm >= 100 && pSrc.heightCm <= 240 ? pSrc.heightCm : current.heightCm,
+    weightKg: typeof pSrc.weightKg === "number" && Number.isFinite(pSrc.weightKg) && pSrc.weightKg >= 15 && pSrc.weightKg <= 200 ? pSrc.weightKg : current.weightKg,
+    standingReachCm: typeof pSrc.standingReachCm === "number" && Number.isFinite(pSrc.standingReachCm) && pSrc.standingReachCm >= 120 && pSrc.standingReachCm <= 320 ? pSrc.standingReachCm : current.standingReachCm,
+    wakeTime: typeof pSrc.wakeTime === "string" && /^\d{2}:\d{2}$/.test(pSrc.wakeTime) ? pSrc.wakeTime : current.wakeTime,
+    currentWeek: safeWeek,
+    currentDay: safeDay,
+    completedDayKeys: Array.isArray(pSrc.completedDayKeys)
+      ? pSrc.completedDayKeys.filter((k): k is string => typeof k === "string" && k.length <= 40).slice(0, 200)
+      : current.completedDayKeys,
+    customSwaps:
+      pSrc.customSwaps && typeof pSrc.customSwaps === "object" && !Array.isArray(pSrc.customSwaps)
+        ? Object.fromEntries(
+            Object.entries(pSrc.customSwaps)
+              .filter(([k, v]) => typeof k === "string" && typeof v === "string" && k.length <= 40 && v.length <= 40)
+              .slice(0, 40)
+          )
+        : current.customSwaps,
+    recallLevels:
+      pSrc.recallLevels && typeof pSrc.recallLevels === "object" && !Array.isArray(pSrc.recallLevels)
+        ? current.recallLevels
+        : current.recallLevels,
     id: current.id,
     accountId: current.accountId,
     updatedAt: new Date().toISOString(),
@@ -671,22 +771,30 @@ export async function importBackupJson(profileId: string, rawJson: string): Prom
   await idbPut("athlete_profiles", restoredProfile as unknown as Record<string, unknown>, "id");
 
   let workoutsImported = 0;
-  for (const w of Array.isArray(parsed.workouts) ? parsed.workouts : []) {
-    if (w && typeof w.id === "string" && typeof w.tier === "string") {
+  for (const w of (Array.isArray(parsed.workouts) ? parsed.workouts : []).slice(0, 120)) {
+    if (w && typeof w === "object" && typeof w.id === "string" && typeof w.tier === "string") {
       await idbPut("workout_sessions", { ...w, profileId: current.id, syncStatus: "pending" } as unknown as Record<string, unknown>, "id");
       workoutsImported += 1;
     }
   }
   let jumpsImported = 0;
-  for (const j of Array.isArray(parsed.jumps) ? parsed.jumps : []) {
-    if (j && typeof j.id === "string" && typeof j.heightCm === "number") {
-      await idbPut("jump_measurements", { ...j, profileId: current.id, syncStatus: "pending" } as unknown as Record<string, unknown>, "id");
+  for (const j of (Array.isArray(parsed.jumps) ? parsed.jumps : []).slice(0, 150)) {
+    if (j && typeof j === "object" && typeof j.id === "string" && typeof j.heightCm === "number" && Number.isFinite(j.heightCm)) {
+      const boxHeightCm =
+        typeof j.boxHeightCm === "number" && Number.isFinite(j.boxHeightCm) && j.boxHeightCm >= 10 && j.boxHeightCm <= 120
+          ? Math.round(j.boxHeightCm)
+          : null;
+      await idbPut(
+        "jump_measurements",
+        { ...j, boxHeightCm, profileId: current.id, syncStatus: "pending" } as unknown as Record<string, unknown>,
+        "id"
+      );
       jumpsImported += 1;
     }
   }
   let checkinsImported = 0;
-  for (const c of Array.isArray(parsed.checkins) ? parsed.checkins : []) {
-    if (c && typeof c.manilaDate === "string" && typeof c.readinessScore === "number") {
+  for (const c of (Array.isArray(parsed.checkins) ? parsed.checkins : []).slice(0, 90)) {
+    if (c && typeof c === "object" && typeof c.manilaDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(c.manilaDate) && typeof c.readinessScore === "number") {
       await idbPut("recovery_checkins", { ...c, id: `${current.id}:${c.manilaDate}`, profileId: current.id, syncStatus: "pending" } as unknown as Record<string, unknown>, "id");
       checkinsImported += 1;
     }

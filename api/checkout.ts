@@ -13,16 +13,19 @@ import {
 } from "./_lib/paymongo.js";
 import {
   checkRateLimit,
+  clearAccountSessionCookie,
   createTicketViewToken,
   validateBookingBody,
-  verifyAccountSessionCookie,
+  verifyAccountSessionClaims,
   verifyBotGuard,
 } from "./_lib/security.js";
 import {
   attachPaymongoCheckout,
   createBookingRecord,
+  DatabaseConfigurationError,
   isBookingEntitled,
   markBookingExpiredOrCancelled,
+  verifyAccountSessionAgainstStore,
   type BookingRecord,
 } from "./_lib/store.js";
 
@@ -120,7 +123,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   let createdBookingNumber: string | null = null;
   try {
-    const accountId = verifyAccountSessionCookie(req);
+    const accountClaims = verifyAccountSessionClaims(req);
+    let accountId: string | null = null;
+    if (accountClaims) {
+      const signedInAccount = await verifyAccountSessionAgainstStore(accountClaims.accountId, accountClaims.pwEpoch);
+      if (!signedInAccount) {
+        res.setHeader("Set-Cookie", clearAccountSessionCookie(req));
+        return sendJson(res, 401, { error: "Your account session expired. Sign in again before starting checkout." });
+      }
+      if (signedInAccount.email.trim().toLowerCase() !== validated.value.email.trim().toLowerCase()) {
+        return sendJson(res, 403, {
+          error: `Checkout email must match your signed-in FA Zone account (${signedInAccount.email}).`,
+        });
+      }
+      accountId = signedInAccount.id;
+    }
+
     const created = await createBookingRecord(validated.value, "paymongo", accountId);
     if (!created.ok) {
       return sendJson(res, created.status, { error: created.error });
@@ -170,6 +188,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   } catch (err) {
     if (createdBookingNumber) {
       await markBookingExpiredOrCancelled(createdBookingNumber, null, "EXPIRED").catch(() => {});
+    }
+    if (err instanceof DatabaseConfigurationError) {
+      return sendJson(res, 503, { error: err.message });
     }
     const msg = err instanceof Error ? err.message : "Could not initialize PayMongo Checkout.";
     return sendJson(res, 502, {

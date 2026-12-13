@@ -44,6 +44,7 @@ const paths = {
   moon: <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />,
   droplet: <path d="M12 3.5 6.5 11a5.5 5.5 0 1 0 11 0L12 3.5Z" />,
   download: <path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" />,
+  upload: <path d="M12 16V5m0 0-4 4m4-4 4 4M5 19h14" />,
   wifi: <path d="M5 9.5a10 10 0 0 1 14 0M8.5 13a5.5 5.5 0 0 1 7 0M12 17.5h.01" />,
   wifiOff: <path d="m4 4 16 16M5 9.5a10 10 0 0 1 6.2-2.7M16.5 13a5.5 5.5 0 0 0-5.2-1.4M12 17.5h.01" />,
   calendar: <path d="M7 3v3m10-3v3M4 9h16M5 5h14v14H5V5Z" />,

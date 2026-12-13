@@ -7,7 +7,6 @@ import {
   type BookingState,
   DEFAULT_PAY_METHOD,
   DEFAULT_SOURCE_CHANNEL,
-  getAssignedCoachName,
   getFees,
   getProgram,
   isCourtRentalMode,
@@ -101,7 +100,6 @@ export default function Payment({
 
   const method = availableMethods.find((m) => m.id === activeMethodId) ?? availableMethods[0] ?? DEFAULT_PAY_METHOD;
   const fees = getFees(booking.programId, method.id);
-  const coachName = getAssignedCoachName(booking.athlete.coachId, booking.programId);
   const sourceChannel =
     SOURCE_CHANNELS.find((c) => c.id === booking.athlete.sourceChannel) ?? DEFAULT_SOURCE_CHANNEL;
 
@@ -380,7 +378,7 @@ export default function Payment({
                 }}
               >
                 <div style={{ display: "grid", gap: "0.25rem" }}>
-                  <span style={{ fontSize: "0.75rem", color: "var(--fa-green)", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                  <span style={{ fontSize: "0.82rem", color: "var(--fa-green)", fontWeight: 700 }}>
                     PayMongo Hosted Checkout · {peso(fees.total)}
                   </span>
                   <strong style={{ fontSize: "1.02rem" }}>{method.name}</strong>
@@ -402,10 +400,10 @@ export default function Payment({
                 }}
               >
                 <div style={{ display: "grid", gap: "0.25rem" }}>
-                  <span style={{ fontSize: "0.75rem", color: "var(--fa-green)", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                  <span style={{ fontSize: "0.84rem", color: "var(--fa-green)", fontWeight: 700 }}>
                     Transfer exact amount: {peso(fees.total)}
                   </span>
-                  <strong style={{ fontSize: "1.02rem" }}>
+                  <strong style={{ fontSize: "1.05rem" }}>
                     {transferDetails ? transferDetails.channelLabel : method.name}
                   </strong>
                 </div>
@@ -420,9 +418,9 @@ export default function Payment({
                 >
                   <div
                     style={{
-                      padding: "1rem",
-                      borderRadius: "var(--fa-radius-card)",
-                      background: "var(--fa-surface-raised)",
+                      padding: "0.85rem",
+                      borderRadius: "var(--fa-radius-sm)",
+                      background: "var(--fa-black)",
                       border: "1px solid var(--fa-border)",
                       display: "grid",
                       gap: "0.65rem",
@@ -522,19 +520,22 @@ export default function Payment({
 
                     <div className="field">
                       <label htmlFor="payment-ref">Payment Reference / Trace Number</label>
+                      <span id="payment-ref-hint" className="field-hint">
+                        Enter the unique 6+ digit reference from your receipt so our team can verify and unlock your account.
+                      </span>
                       <input
                         id="payment-ref"
                         type="text"
+                        minLength={6}
+                        aria-describedby="payment-ref-hint"
                         placeholder="e.g. 901234817291"
                         value={booking.paymentReference}
                         onChange={(e) => {
                           setSubmitError(null);
                           update({ paymentReference: e.target.value });
                         }}
+                        required
                       />
-                      <p className="field-hint">
-                        Coaches verify this unique reference against our statement before unlocking your full training portal.
-                      </p>
                     </div>
                   </div>
                 </div>
@@ -574,8 +575,8 @@ export default function Payment({
                 <dd>{program.name}</dd>
               </div>
               <div>
-                <dt>{isCourtRental ? "Facility court" : "Assigned coach"}</dt>
-                <dd>{isCourtRental ? "Thunderbird Slab · North Caloocan" : coachName}</dd>
+                <dt>{isCourtRental ? "Facility court" : "Access mode"}</dt>
+                <dd>{isCourtRental ? "Thunderbird Slab · North Caloocan" : "Online & Offline App"}</dd>
               </div>
               <div>
                 <dt>Schedule</dt>

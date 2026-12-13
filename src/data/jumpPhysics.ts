@@ -24,7 +24,7 @@ export interface JumpCalculationResult {
 
 /**
  * Flight-time formula: h (m) = 0.5 * g * (t / 2)^2 = 1.22625 * t^2
- * Drop-Jump RSI: RSI = jumpHeightMeters / groundContactTimeSec
+ * Drop-Jump RSI (Flight / Contact): RSI = flightTimeSec / groundContactTimeSec
  * Sayers Peak Power (W) = 60.7 * heightCm + 45.3 * bodyWeightKg - 2055
  */
 export function computeJumpMetrics(input: JumpCalculationInput): JumpCalculationResult {
@@ -45,7 +45,7 @@ export function computeJumpMetrics(input: JumpCalculationInput): JumpCalculation
     const rawGct = input.takeoffSec - input.contactStartSec;
     gctSec = Math.round(rawGct * 1000) / 1000;
     gctMs = Math.round(rawGct * 1000);
-    rsi = gctSec > 0.04 ? Math.round((heightMeters / gctSec) * 100) / 100 : null;
+    rsi = gctSec > 0.04 ? Math.round((flightTimeSec / gctSec) * 100) / 100 : null;
   }
 
   let peakPowerW: number | null = null;
@@ -190,4 +190,131 @@ export function formatHeightUnit(cm: number, unit: LengthUnit): string {
 export function formatWeightUnit(kg: number, unit: WeightUnit): string {
   if (unit === "lb") return `${kgToLb(kg).toFixed(1)} lb`;
   return `${(Math.round(kg * 10) / 10).toFixed(1)} kg`;
+}
+
+export interface VerticalDailyPoint {
+  dateIso: string;
+  label: string;
+  avgCm: number;
+  avgIn: number;
+  bestCm: number;
+  count: number;
+}
+
+export interface RsiDailyPoint {
+  dateIso: string;
+  label: string;
+  avgRsi: number;
+  bestRsi: number;
+  count: number;
+}
+
+export interface RsiBoxGroup<T> {
+  boxHeightCm: number;
+  attempts: T[];
+  totalAttempts: number;
+  bestRsi: number;
+  latestRsi: number;
+  dailySeries: RsiDailyPoint[];
+}
+
+export function formatShortManilaLabel(dateIso: string): string {
+  const parts = dateIso.split("-").map(Number);
+  const y = parts[0];
+  const m = parts[1];
+  const d = parts[2];
+  if (!y || !m || !d) return dateIso;
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return dt.toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+export function groupVerticalDailyAverages<
+  T extends { manilaDate: string; protocol: JumpProtocol; heightCm: number; createdAt: string }
+>(records: T[]): VerticalDailyPoint[] {
+  const byDate = new Map<string, T[]>();
+  const verticalOnly = records
+    .filter((r) => r.protocol !== "drop_rsi" && Number.isFinite(r.heightCm) && r.heightCm > 0)
+    .sort((a, b) => a.manilaDate.localeCompare(b.manilaDate) || Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  for (const r of verticalOnly) {
+    const arr = byDate.get(r.manilaDate) ?? [];
+    arr.push(r);
+    byDate.set(r.manilaDate, arr);
+  }
+
+  return Array.from(byDate.entries()).map(([dateIso, items]) => {
+    const avgCmRaw = items.reduce((sum, x) => sum + x.heightCm, 0) / items.length;
+    const avgCm = Math.round(avgCmRaw * 10) / 10;
+    const bestCm = Math.round(Math.max(...items.map((x) => x.heightCm)) * 10) / 10;
+    return {
+      dateIso,
+      label: formatShortManilaLabel(dateIso),
+      avgCm,
+      avgIn: cmToInches(avgCm),
+      bestCm,
+      count: items.length,
+    };
+  });
+}
+
+export function groupRsiByBoxHeight<
+  T extends {
+    manilaDate: string;
+    protocol: JumpProtocol;
+    boxHeightCm?: number | null;
+    rsi: number | null;
+    createdAt: string;
+  }
+>(records: T[]): RsiBoxGroup<T>[] {
+  const byBox = new Map<number, T[]>();
+  const rsiOnly = records
+    .filter((r) => r.protocol === "drop_rsi" && typeof r.rsi === "number" && Number.isFinite(r.rsi) && r.rsi > 0)
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  for (const r of rsiOnly) {
+    const box = typeof r.boxHeightCm === "number" && r.boxHeightCm >= 10 ? Math.round(r.boxHeightCm) : 30;
+    const arr = byBox.get(box) ?? [];
+    arr.push(r);
+    byBox.set(box, arr);
+  }
+
+  return Array.from(byBox.entries())
+    .sort(([a], [b]) => a - b)
+    .map(([boxHeightCm, items]) => {
+      const byDate = new Map<string, T[]>();
+      for (const item of items) {
+        const list = byDate.get(item.manilaDate) ?? [];
+        list.push(item);
+        byDate.set(item.manilaDate, list);
+      }
+
+      const dailySeries: RsiDailyPoint[] = Array.from(byDate.entries())
+        .sort(([dA], [dB]) => dA.localeCompare(dB))
+        .map(([dateIso, dayItems]) => {
+          const avgRaw = dayItems.reduce((s, x) => s + (x.rsi ?? 0), 0) / dayItems.length;
+          return {
+            dateIso,
+            label: formatShortManilaLabel(dateIso),
+            avgRsi: Math.round(avgRaw * 100) / 100,
+            bestRsi: Math.round(Math.max(...dayItems.map((x) => x.rsi ?? 0)) * 100) / 100,
+            count: dayItems.length,
+          };
+        });
+
+      const bestRsi = Math.round(Math.max(...items.map((x) => x.rsi ?? 0)) * 100) / 100;
+      const latestRsi = Math.round(((items[items.length - 1]?.rsi ?? 0) * 100)) / 100;
+
+      return {
+        boxHeightCm,
+        attempts: [...items].reverse(),
+        totalAttempts: items.length,
+        bestRsi,
+        latestRsi,
+        dailySeries,
+      };
+    });
 }

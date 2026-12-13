@@ -66,10 +66,10 @@ export default function RecoveryView({
         </div>
 
         <div style={{ display: "grid", gap: "0.45rem" }}>
-          <span className="eyebrow" style={{ margin: 0 }}>
-            Today · {todayCheckin.manilaDate} · {readiness.tendonStatus.toUpperCase()} ZONE
-          </span>
           <h2 style={{ margin: 0, fontSize: "1.35rem", fontWeight: 800 }}>{readiness.headline}</h2>
+          <span className="inline-status-chip" style={{ color: readinessColor }}>
+            {todayCheckin.manilaDate} · {readiness.tendonStatus.toUpperCase()} ZONE
+          </span>
           <ul className="cues-list" style={{ margin: 0 }}>
             {readiness.recommendations.map((rec) => (
               <li key={rec}>{rec}</li>
@@ -234,12 +234,14 @@ export default function RecoveryView({
             />
           </div>
 
-          <div style={{ display: "grid", gap: "0.5rem" }}>
+          <div>
             {nutritionPlan.meals.map((meal) => (
               <div key={meal.slot} className="meal-card">
-                <span className="chain-badge">{meal.slot}</span>
-                <strong style={{ display: "block", fontSize: "0.88rem", marginTop: "0.25rem" }}>{meal.title}</strong>
-                <p className="muted" style={{ margin: "0.15rem 0 0", fontSize: "0.78rem", lineHeight: 1.45 }}>
+                <strong style={{ display: "block", fontSize: "0.92rem" }}>
+                  <span style={{ color: "var(--fa-green)", marginRight: "0.4rem" }}>{meal.slot}</span>
+                  {meal.title}
+                </strong>
+                <p className="muted" style={{ margin: "0.18rem 0 0", fontSize: "0.82rem", lineHeight: 1.45 }}>
                   {meal.detail}
                 </p>
               </div>

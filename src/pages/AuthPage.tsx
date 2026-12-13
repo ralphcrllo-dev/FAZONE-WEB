@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { MAX_ATHLETE_AGE, MIN_ATHLETE_AGE } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
 import TurnstileWidget from "../components/TurnstileWidget";
-import { authPostAction, type PublicAthleteAccount } from "../lib/api";
+import { authPostAction, isValidStrictClientEmail, type PublicAthleteAccount } from "../lib/api";
 import { parseHashParams, type Route } from "../router";
 
 function normalizePhDigits(raw: string): string {
@@ -51,16 +51,23 @@ export default function AuthPage({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  useEffect(() => {
+    setMode(initialMode);
+    setError(null);
+    setNotice(null);
+  }, [initialMode]);
+
   const ageNum = Number(age);
   const needsGuardian = Number.isFinite(ageNum) && ageNum > 0 && ageNum < 18;
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     setNotice(null);
 
     const cleanEmail = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    if (!isValidStrictClientEmail(cleanEmail)) {
       setError("Enter a valid email address.");
       return;
     }
@@ -90,6 +97,7 @@ export default function AuthPage({
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     setNotice(null);
 
@@ -98,7 +106,7 @@ export default function AuthPage({
       return;
     }
     const cleanEmail = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    if (!isValidStrictClientEmail(cleanEmail)) {
       setError("Enter a valid email address.");
       return;
     }
@@ -164,10 +172,11 @@ export default function AuthPage({
 
   const handleRequestReset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     setNotice(null);
     const cleanEmail = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    if (!isValidStrictClientEmail(cleanEmail)) {
       setError("Enter your registered account email.");
       return;
     }
@@ -191,6 +200,7 @@ export default function AuthPage({
 
   const handleConfirmReset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     const cleanEmail = email.trim().toLowerCase();
     if (resetOtp.replace(/\D/g, "").length !== 6) {
@@ -262,7 +272,6 @@ export default function AuthPage({
           </div>
 
           <div className="auth-card__head">
-            <span className="eyebrow">FA Zone Athlete Account</span>
             <h1 className="auth-card__title">
               {mode === "register"
                 ? "Create your jump account"
@@ -270,9 +279,9 @@ export default function AuthPage({
                   ? "Reset account password"
                   : "Sign in to FA Zone App"}
             </h1>
-            <p className="muted" style={{ margin: 0, fontSize: "0.9rem", lineHeight: 1.55 }}>
+            <p className="muted" style={{ margin: 0, fontSize: "0.92rem", lineHeight: 1.55 }}>
               {mode === "register"
-                ? "Unpaid accounts can browse their lock status anytime. Complete the one-time website pass (₱499) to unlock full online and offline training."
+                ? "Unpaid accounts can check their verification status anytime. Complete the one-time website payment (₱499) to unlock full online and offline training."
                 : "Access your paid 3-Tier Jump Workouts, Jump & RSI Analyzer, and Recovery Fueling Plan."}
             </p>
           </div>
@@ -464,19 +473,23 @@ export default function AuthPage({
 
               <div className="field">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <label htmlFor="auth-reg-password">Password (min 8 characters)</label>
+                  <label htmlFor="auth-reg-password">Password</label>
                   <button
                     type="button"
                     className="link-btn"
+                    aria-pressed={showPassword}
                     onClick={() => setShowPassword((s) => !s)}
                   >
                     {showPassword ? "Hide" : "Show"}
                   </button>
                 </div>
+                <span id="auth-reg-pass-hint" className="field-hint">At least 8 characters.</span>
                 <input
                   id="auth-reg-password"
                   type={showPassword ? "text" : "password"}
                   autoComplete="new-password"
+                  minLength={8}
+                  aria-describedby="auth-reg-pass-hint"
                   placeholder="At least 8 characters"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -539,6 +552,7 @@ export default function AuthPage({
                       id="auth-reset-otp"
                       type="text"
                       inputMode="numeric"
+                      autoComplete="one-time-code"
                       maxLength={6}
                       placeholder="123456"
                       value={resetOtp}
@@ -547,10 +561,14 @@ export default function AuthPage({
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="auth-reset-pass">New Password (min 8 characters)</label>
+                    <label htmlFor="auth-reset-pass">New Password</label>
+                    <span id="auth-reset-pass-hint" className="field-hint">At least 8 characters.</span>
                     <input
                       id="auth-reset-pass"
                       type="password"
+                      autoComplete="new-password"
+                      minLength={8}
+                      aria-describedby="auth-reset-pass-hint"
                       placeholder="At least 8 characters"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}

@@ -15,9 +15,12 @@ import {
   type SourceChannelId,
 } from "../../shared/catalog.js";
 import {
+  computeAccountPasswordEpoch,
   generateSixDigitOtp,
   hashAccountResetOtp,
   hashPortalOtp,
+  isPasswordEpochValid,
+  isValidStrictEmail,
   normalizePhMobileDigits,
   verifyAccountResetOtpHash,
   verifyPasswordScrypt,
@@ -227,6 +230,39 @@ function getSupabaseConfig(): { url: string; key: string } | null {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !key) return null;
   return { url, key };
+}
+
+export class DatabaseConfigurationError extends Error {
+  readonly status = 503;
+  constructor(message = "Production database configuration is missing. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.") {
+    super(message);
+  }
+}
+
+export function assertDatabaseReady(): void {
+  if (!getSupabaseConfig() && (process.env.VERCEL === "1" || process.env.VERCEL_ENV === "production")) {
+    throw new DatabaseConfigurationError();
+  }
+}
+
+const keyedLocks = new Map<string, Promise<unknown>>();
+
+async function withKeyedLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = keyedLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  keyedLocks.set(key, current);
+  await previous.catch(() => {});
+  try {
+    return await task();
+  } finally {
+    release();
+    if (keyedLocks.get(key) === current) {
+      keyedLocks.delete(key);
+    }
+  }
 }
 
 export interface CatalogSyncSummary {
@@ -585,14 +621,18 @@ function extractRpcFailure(errText: string): { status: number; message: string }
 
 async function seedAccountBaselineProfileFromBooking(
   accountId: string | null | undefined,
-  input: ValidatedBookingInput
+  input: Pick<ValidatedBookingInput, "email" | "fullName" | "age" | "heightCm" | "weightKg" | "standingReachCm">,
+  options?: { allowVerifiedPaidEmailMatch?: boolean }
 ): Promise<void> {
   if (input.heightCm <= 0 && input.weightKg <= 0 && input.standingReachCm <= 0) {
     return;
   }
-  const row = accountId
-    ? await fetchAccountRowById(accountId)
-    : await fetchAccountRowByEmail(input.email);
+  let row: AthleteAccountRecord | null = null;
+  if (accountId) {
+    row = await fetchAccountRowById(accountId);
+  } else if (options?.allowVerifiedPaidEmailMatch) {
+    row = await fetchAccountRowByEmail(input.email);
+  }
   if (!row) return;
 
   const nowIso = new Date().toISOString();
@@ -601,13 +641,14 @@ async function seedAccountBaselineProfileFromBooking(
       ? (row.trainingState.profile as Record<string, unknown>)
       : {};
 
+  // Only fill baseline fields if absent so verified bookings cannot clobber user-edited measurements
   const mergedProfile = {
     ...existingProfile,
-    fullName: input.fullName || existingProfile.fullName || row.fullName,
-    age: input.age || existingProfile.age || row.age,
-    ...(input.heightCm > 0 ? { heightCm: input.heightCm } : {}),
-    ...(input.weightKg > 0 ? { weightKg: input.weightKg } : {}),
-    ...(input.standingReachCm > 0 ? { standingReachCm: input.standingReachCm } : {}),
+    fullName: existingProfile.fullName || input.fullName || row.fullName,
+    age: existingProfile.age || input.age || row.age,
+    ...(input.heightCm > 0 && !existingProfile.heightCm ? { heightCm: input.heightCm } : {}),
+    ...(input.weightKg > 0 && !existingProfile.weightKg ? { weightKg: input.weightKg } : {}),
+    ...(input.standingReachCm > 0 && !existingProfile.standingReachCm ? { standingReachCm: input.standingReachCm } : {}),
     updatedAt: nowIso,
   };
   const nextTraining = { ...row.trainingState, profile: mergedProfile };
@@ -634,6 +675,7 @@ export async function createBookingRecord(
   mode: "manual" | "paymongo" = "manual",
   accountId?: string | null
 ): Promise<{ ok: true; booking: BookingRecord } | { ok: false; status: number; error: string }> {
+  assertDatabaseReady();
   const prog = findCatalogProgram(input.programId);
   if (!prog) {
     return { ok: false, status: 400, error: "Invalid program selected." };
@@ -700,7 +742,9 @@ export async function createBookingRecord(
       });
       const rpcRow = rpcRows?.[0];
       if (rpcRow) {
-        await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
+        if (accountId) {
+          await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
+        }
         return { ok: true, booking: mapSbBooking(rpcRow) };
       }
     } catch (err) {
@@ -739,14 +783,17 @@ export async function createBookingRecord(
     }
 
     if (!isPlaceholderRef(paymentRefValue)) {
+      const refTrimmed = paymentRefValue.trim();
+      const key = normalizeRefKey(refTrimmed);
+      const escapedRef = refTrimmed.replace(/[\\%_]/g, "\\$&");
       const refQs = new URLSearchParams({
         select: "id,payment_reference",
-        payment_reference: `ilike.${paymentRefValue.trim()}`,
+        payment_reference: `ilike.${escapedRef}`,
         status: "not.in.(CANCELLED,EXPIRED)",
-        limit: "1",
+        limit: "10",
       });
-      const refMatches = await sbFetch<{ id: string }[]>(`bookings?${refQs.toString()}`);
-      if (refMatches.length > 0) {
+      const refMatches = await sbFetch<{ id: string; payment_reference: string }[]>(`bookings?${refQs.toString()}`);
+      if (refMatches.some((r) => normalizeRefKey(r.payment_reference) === key)) {
         return {
           ok: false,
           status: 409,
@@ -800,7 +847,7 @@ export async function createBookingRecord(
     const row = inserted[0];
     if (!row) throw new Error("Failed to save booking in Supabase.");
 
-    if (input.currentVerticalIn > 0) {
+    if (input.currentVerticalIn >= 6) {
       await sbFetch("jump_logs", {
         method: "POST",
         body: JSON.stringify({
@@ -816,7 +863,9 @@ export async function createBookingRecord(
       });
     }
 
-    await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
+    if (accountId) {
+      await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
+    }
     return { ok: true, booking: mapSbBooking(row) };
   }
 
@@ -911,7 +960,7 @@ export async function createBookingRecord(
   };
 
   memBookings.unshift(record);
-  if (input.currentVerticalIn > 0) {
+  if (input.currentVerticalIn >= 6) {
     memJumpLogs.push({
       id: `jl-${Date.now()}`,
       bookingNumber,
@@ -926,11 +975,14 @@ export async function createBookingRecord(
     });
   }
 
-  await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
+  if (accountId) {
+    await seedAccountBaselineProfileFromBooking(accountId, input).catch(() => {});
+  }
   return { ok: true, booking: record };
 }
 
 export async function createInquiryRecord(input: ValidatedInquiryInput): Promise<InquiryRecord> {
+  assertDatabaseReady();
   const consentAcceptedAt = input.privacyConsent ? new Date().toISOString() : null;
   if (getSupabaseConfig()) {
     const fullBody: Record<string, unknown> = {
@@ -1027,6 +1079,7 @@ export async function createInquiryRecord(input: ValidatedInquiryInput): Promise
 }
 
 async function fetchBookingRowInternal(bookingNumber: string): Promise<SbBookingRow | BookingRecord | null> {
+  assertDatabaseReady();
   const code = bookingNumber.trim().toUpperCase();
   if (!BOOKING_CODE_REGEX.test(code)) return null;
   if (getSupabaseConfig()) {
@@ -1107,52 +1160,54 @@ export async function requestBookingPortalOtp(
 > {
   const code = bookingNumber.trim().toUpperCase();
   const cleanEmail = emailInput.trim().toLowerCase();
-  if (!BOOKING_CODE_REGEX.test(code) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+  if (!BOOKING_CODE_REGEX.test(code) || !isValidStrictEmail(cleanEmail)) {
     return { ok: false, status: 400, error: "Enter a valid FAZ booking code and registered email address." };
   }
 
-  const rawRow = await fetchBookingRowInternal(code);
-  if (!rawRow) {
-    return { ok: false, status: 404, error: "Ticket code and registered email did not match a booking." };
-  }
+  return withKeyedLock(`portal-auth:${code}`, async () => {
+    const rawRow = await fetchBookingRowInternal(code);
+    if (!rawRow) {
+      return { ok: false, status: 404, error: "Ticket code and registered email did not match a booking." };
+    }
 
-  const sbRow = "booking_number" in rawRow ? rawRow : null;
-  const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
-  if (booking.email.trim().toLowerCase() !== cleanEmail) {
-    return { ok: false, status: 404, error: "Ticket code and registered email did not match a booking." };
-  }
+    const sbRow = "booking_number" in rawRow ? rawRow : null;
+    const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
+    if (booking.email.trim().toLowerCase() !== cleanEmail) {
+      return { ok: false, status: 404, error: "Ticket code and registered email did not match a booking." };
+    }
 
-  const state = await readPortalAuthState(booking.bookingNumber, sbRow);
-  const now = Date.now();
-  if (state.lockedUntilMs > now) {
-    const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
-    return { ok: false, status: 429, error: `Too many failed portal attempts. Retry in ${mins} min.` };
-  }
-  if (state.otpSentAtMs > 0 && now - state.otpSentAtMs < OTP_RESEND_COOLDOWN_MS) {
-    const secs = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - state.otpSentAtMs)) / 1000));
-    return { ok: false, status: 429, error: `Verification code recently sent. Wait ${secs}s before requesting another.` };
-  }
+    const state = await readPortalAuthState(booking.bookingNumber, sbRow);
+    const now = Date.now();
+    if (state.lockedUntilMs > now) {
+      const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
+      return { ok: false, status: 429, error: `Too many failed portal attempts. Retry in ${mins} min.` };
+    }
+    if (state.otpSentAtMs > 0 && now - state.otpSentAtMs < OTP_RESEND_COOLDOWN_MS) {
+      const secs = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - state.otpSentAtMs)) / 1000));
+      return { ok: false, status: 429, error: `Verification code recently sent. Wait ${secs}s before requesting another.` };
+    }
 
-  const otpCode = generateSixDigitOtp();
-  const otpHash = hashPortalOtp(booking.bookingNumber, otpCode);
-  if (!otpHash) {
-    return { ok: false, status: 503, error: "Portal security secret is not configured." };
-  }
+    const otpCode = generateSixDigitOtp();
+    const otpHash = hashPortalOtp(booking.bookingNumber, otpCode);
+    if (!otpHash) {
+      return { ok: false, status: 503, error: "Portal security secret is not configured." };
+    }
 
-  await persistPortalAuthState(booking.bookingNumber, {
-    otpHash,
-    otpExpiresAtMs: now + OTP_TTL_MS,
-    otpSentAtMs: now,
-    attempts: 0,
-    lockedUntilMs: 0,
+    await persistPortalAuthState(booking.bookingNumber, {
+      otpHash,
+      otpExpiresAtMs: now + OTP_TTL_MS,
+      otpSentAtMs: now,
+      attempts: 0,
+      lockedUntilMs: 0,
+    });
+
+    return {
+      ok: true,
+      booking,
+      otpCode,
+      expiresMinutes: Math.round(OTP_TTL_MS / 60000),
+    };
   });
-
-  return {
-    ok: true,
-    booking,
-    otpCode,
-    expiresMinutes: Math.round(OTP_TTL_MS / 60000),
-  };
 }
 
 export async function verifyBookingPortalOtp(
@@ -1163,58 +1218,60 @@ export async function verifyBookingPortalOtp(
   const code = bookingNumber.trim().toUpperCase();
   const cleanEmail = emailInput.trim().toLowerCase();
   const cleanOtp = otpCode.trim();
-  if (!BOOKING_CODE_REGEX.test(code) || !/^\d{6}$/.test(cleanOtp)) {
+  if (!BOOKING_CODE_REGEX.test(code) || !isValidStrictEmail(cleanEmail) || !/^\d{6}$/.test(cleanOtp)) {
     return { ok: false, status: 400, error: "Enter your booking code and the 6-digit verification code." };
   }
 
-  const rawRow = await fetchBookingRowInternal(code);
-  if (!rawRow) {
-    return { ok: false, status: 404, error: "Invalid or expired verification code." };
-  }
-  const sbRow = "booking_number" in rawRow ? rawRow : null;
-  const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
-  if (booking.email.trim().toLowerCase() !== cleanEmail) {
-    return { ok: false, status: 404, error: "Invalid or expired verification code." };
-  }
+  return withKeyedLock(`portal-auth:${code}`, async () => {
+    const rawRow = await fetchBookingRowInternal(code);
+    if (!rawRow) {
+      return { ok: false, status: 404, error: "Invalid or expired verification code." };
+    }
+    const sbRow = "booking_number" in rawRow ? rawRow : null;
+    const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
+    if (booking.email.trim().toLowerCase() !== cleanEmail) {
+      return { ok: false, status: 404, error: "Invalid or expired verification code." };
+    }
 
-  const state = await readPortalAuthState(booking.bookingNumber, sbRow);
-  const now = Date.now();
-  if (state.lockedUntilMs > now) {
-    const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
-    return { ok: false, status: 429, error: `Portal temporarily locked. Retry in ${mins} min.` };
-  }
-  if (!state.otpHash || state.otpExpiresAtMs < now) {
-    return { ok: false, status: 401, error: "Verification code expired. Request a new 6-digit code." };
-  }
+    const state = await readPortalAuthState(booking.bookingNumber, sbRow);
+    const now = Date.now();
+    if (state.lockedUntilMs > now) {
+      const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
+      return { ok: false, status: 429, error: `Portal temporarily locked. Retry in ${mins} min.` };
+    }
+    if (!state.otpHash || state.otpExpiresAtMs < now) {
+      return { ok: false, status: 401, error: "Verification code expired. Request a new 6-digit code." };
+    }
 
-  if (!verifyPortalOtpHash(booking.bookingNumber, cleanOtp, state.otpHash)) {
-    const nextAttempts = state.attempts + 1;
-    const locked = nextAttempts >= MAX_PORTAL_FAILED_ATTEMPTS;
+    if (!verifyPortalOtpHash(booking.bookingNumber, cleanOtp, state.otpHash)) {
+      const nextAttempts = state.attempts + 1;
+      const locked = nextAttempts >= MAX_PORTAL_FAILED_ATTEMPTS;
+      await persistPortalAuthState(booking.bookingNumber, {
+        otpHash: locked ? null : state.otpHash,
+        otpExpiresAtMs: locked ? 0 : state.otpExpiresAtMs,
+        otpSentAtMs: state.otpSentAtMs,
+        attempts: nextAttempts,
+        lockedUntilMs: locked ? now + PORTAL_LOCKOUT_MS : 0,
+      });
+      return {
+        ok: false,
+        status: locked ? 429 : 401,
+        error: locked
+          ? "Too many incorrect codes. Portal access locked for 15 minutes."
+          : "Incorrect verification code. Check your email and try again.",
+      };
+    }
+
     await persistPortalAuthState(booking.bookingNumber, {
-      otpHash: locked ? null : state.otpHash,
-      otpExpiresAtMs: locked ? 0 : state.otpExpiresAtMs,
+      otpHash: null,
+      otpExpiresAtMs: 0,
       otpSentAtMs: state.otpSentAtMs,
-      attempts: nextAttempts,
-      lockedUntilMs: locked ? now + PORTAL_LOCKOUT_MS : 0,
+      attempts: 0,
+      lockedUntilMs: 0,
     });
-    return {
-      ok: false,
-      status: locked ? 429 : 401,
-      error: locked
-        ? "Too many incorrect codes. Portal access locked for 15 minutes."
-        : "Incorrect verification code. Check your email and try again.",
-    };
-  }
 
-  await persistPortalAuthState(booking.bookingNumber, {
-    otpHash: null,
-    otpExpiresAtMs: 0,
-    otpSentAtMs: state.otpSentAtMs,
-    attempts: 0,
-    lockedUntilMs: 0,
+    return { ok: true, booking };
   });
-
-  return { ok: true, booking };
 }
 
 export async function verifyBookingStrictCredentials(
@@ -1225,7 +1282,7 @@ export async function verifyBookingStrictCredentials(
   const code = bookingNumber.trim().toUpperCase();
   const cleanEmail = emailInput.trim().toLowerCase();
   const cleanPhone = normalizePhMobileDigits(phoneInput);
-  if (!BOOKING_CODE_REGEX.test(code) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail) || cleanPhone.length < 11) {
+  if (!BOOKING_CODE_REGEX.test(code) || !isValidStrictEmail(cleanEmail) || cleanPhone.length < 11) {
     return {
       ok: false,
       status: 400,
@@ -1233,48 +1290,50 @@ export async function verifyBookingStrictCredentials(
     };
   }
 
-  const rawRow = await fetchBookingRowInternal(code);
-  if (!rawRow) {
-    return { ok: false, status: 404, error: "Booking credentials did not match any record." };
-  }
-  const sbRow = "booking_number" in rawRow ? rawRow : null;
-  const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
+  return withKeyedLock(`portal-auth:${code}`, async () => {
+    const rawRow = await fetchBookingRowInternal(code);
+    if (!rawRow) {
+      return { ok: false, status: 404, error: "Booking credentials did not match any record." };
+    }
+    const sbRow = "booking_number" in rawRow ? rawRow : null;
+    const booking = sbRow ? mapSbBooking(sbRow) : (rawRow as BookingRecord);
 
-  const state = await readPortalAuthState(booking.bookingNumber, sbRow);
-  const now = Date.now();
-  if (state.lockedUntilMs > now) {
-    const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
-    return { ok: false, status: 429, error: `Portal temporarily locked. Retry in ${mins} min.` };
-  }
+    const state = await readPortalAuthState(booking.bookingNumber, sbRow);
+    const now = Date.now();
+    if (state.lockedUntilMs > now) {
+      const mins = Math.max(1, Math.ceil((state.lockedUntilMs - now) / 60000));
+      return { ok: false, status: 429, error: `Portal temporarily locked. Retry in ${mins} min.` };
+    }
 
-  const emailMatches = booking.email.trim().toLowerCase() === cleanEmail;
-  const phoneMatches = normalizePhMobileDigits(booking.phone) === cleanPhone;
-  if (!emailMatches || !phoneMatches) {
-    const nextAttempts = state.attempts + 1;
-    const locked = nextAttempts >= MAX_PORTAL_FAILED_ATTEMPTS;
-    await persistPortalAuthState(booking.bookingNumber, {
-      ...state,
-      attempts: nextAttempts,
-      lockedUntilMs: locked ? now + PORTAL_LOCKOUT_MS : 0,
-    });
-    return {
-      ok: false,
-      status: locked ? 429 : 404,
-      error: locked
-        ? "Too many failed attempts. Ticket lookup locked for 15 minutes."
-        : "Booking credentials did not match any record.",
-    };
-  }
+    const emailMatches = booking.email.trim().toLowerCase() === cleanEmail;
+    const phoneMatches = normalizePhMobileDigits(booking.phone) === cleanPhone;
+    if (!emailMatches || !phoneMatches) {
+      const nextAttempts = state.attempts + 1;
+      const locked = nextAttempts >= MAX_PORTAL_FAILED_ATTEMPTS;
+      await persistPortalAuthState(booking.bookingNumber, {
+        ...state,
+        attempts: nextAttempts,
+        lockedUntilMs: locked ? now + PORTAL_LOCKOUT_MS : 0,
+      });
+      return {
+        ok: false,
+        status: locked ? 429 : 404,
+        error: locked
+          ? "Too many failed attempts. Ticket lookup locked for 15 minutes."
+          : "Booking credentials did not match any record.",
+      };
+    }
 
-  if (state.attempts > 0 || state.lockedUntilMs > 0) {
-    await persistPortalAuthState(booking.bookingNumber, {
-      ...state,
-      attempts: 0,
-      lockedUntilMs: 0,
-    });
-  }
+    if (state.attempts > 0 || state.lockedUntilMs > 0) {
+      await persistPortalAuthState(booking.bookingNumber, {
+        ...state,
+        attempts: 0,
+        lockedUntilMs: 0,
+      });
+    }
 
-  return { ok: true, booking };
+    return { ok: true, booking };
+  });
 }
 
 export async function getPortalDataByBookingNumber(bookingNumber: string) {
@@ -1613,6 +1672,7 @@ export async function addJumpLogForBooking(entry: {
 }
 
 export async function getAdminSnapshot(options?: { limit?: number; offset?: number }) {
+  assertDatabaseReady();
   const safeLimit = Math.min(500, Math.max(10, Math.floor(options?.limit ?? 250)));
   const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
 
@@ -1752,10 +1812,73 @@ export async function getAdminSnapshot(options?: { limit?: number; offset?: numb
   };
 }
 
+async function reconcileAccountPaidAccessAfterRevocation(booking: BookingRecord): Promise<void> {
+  const cleanEmail = booking.email.trim().toLowerCase();
+  const validEmail = isValidStrictEmail(cleanEmail);
+  const nowIso = new Date().toISOString();
+
+  if (getSupabaseConfig()) {
+    const filter: Record<string, string> | null =
+      booking.accountId && validEmail
+        ? { or: `(id.eq.${booking.accountId},email.eq."${cleanEmail}")` }
+        : booking.accountId
+          ? { id: `eq.${booking.accountId}` }
+          : validEmail
+            ? { email: `eq.${cleanEmail}` }
+            : null;
+    if (!filter) return;
+    const accQs = new URLSearchParams({ select: "*", ...filter });
+    const matchedAccounts = await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${accQs.toString()}`).catch(() => []);
+    for (const accRow of matchedAccounts) {
+      const bookings = await fetchBookingsForAccountIdentity(accRow.id, accRow.email);
+      const activePaid = bookings.find((b) => isBookingEntitled(b));
+      const nextPatch = activePaid
+        ? {
+            has_paid_access: true,
+            paid_program_id: activePaid.programId,
+            paid_at: activePaid.paidAt ?? nowIso,
+            updated_at: nowIso,
+          }
+        : {
+            has_paid_access: false,
+            paid_program_id: null,
+            paid_at: null,
+            updated_at: nowIso,
+          };
+      const patchQs = new URLSearchParams({ id: `eq.${accRow.id}` });
+      await sbFetch(`athlete_accounts?${patchQs.toString()}`, {
+        method: "PATCH",
+        body: JSON.stringify(nextPatch),
+      }).catch(() => {});
+    }
+    return;
+  }
+
+  for (const acc of memAccounts) {
+    if (acc.id === booking.accountId || (validEmail && acc.email.trim().toLowerCase() === cleanEmail)) {
+      const accLower = acc.email.trim().toLowerCase();
+      const activePaid = memBookings.find(
+        (b) => (b.accountId === acc.id || b.email.trim().toLowerCase() === accLower) && isBookingEntitled(b)
+      );
+      if (activePaid) {
+        acc.hasPaidAccess = true;
+        acc.paidProgramId = activePaid.programId;
+        acc.paidAt = activePaid.paidAt ?? nowIso;
+      } else {
+        acc.hasPaidAccess = false;
+        acc.paidProgramId = null;
+        acc.paidAt = null;
+      }
+      acc.updatedAt = nowIso;
+    }
+  }
+}
+
 export async function adminUpdateBookingStatus(
   id: string,
   status: BookingRecordStatus
 ): Promise<{ updated: boolean; booking?: BookingRecord; transitionedToPaid?: boolean }> {
+  assertDatabaseReady();
   if (getSupabaseConfig()) {
     const checkQs = new URLSearchParams({ select: "id,status", id: `eq.${id}`, limit: "1" });
     const existing = await sbFetch<{ id: string; status: BookingRecordStatus }[]>(`bookings?${checkQs.toString()}`);
@@ -1765,6 +1888,8 @@ export async function adminUpdateBookingStatus(
     const patchBody: Record<string, unknown> = { status };
     if (status === "PAID_CONFIRMED" || status === "CHECKED_IN") {
       patchBody.paid_at = new Date().toISOString();
+    } else if (wasPaid) {
+      patchBody.paid_at = null;
     }
 
     const qs = new URLSearchParams({ id: `eq.${id}` });
@@ -1777,6 +1902,8 @@ export async function adminUpdateBookingStatus(
     const mapped = mapSbBooking(rows[0]);
     if (isBookingEntitled(mapped)) {
       await grantAccountPaidAccessByBooking(mapped).catch(() => {});
+    } else if (wasPaid) {
+      await reconcileAccountPaidAccessAfterRevocation(mapped).catch(() => {});
     }
     return {
       updated: true,
@@ -1790,9 +1917,13 @@ export async function adminUpdateBookingStatus(
   found.status = status;
   if ((status === "PAID_CONFIRMED" || status === "CHECKED_IN") && !found.paidAt) {
     found.paidAt = new Date().toISOString();
+  } else if (wasPaid && !isBookingEntitled(found)) {
+    found.paidAt = null;
   }
   if (isBookingEntitled(found)) {
     await grantAccountPaidAccessByBooking(found);
+  } else if (wasPaid) {
+    await reconcileAccountPaidAccessAfterRevocation(found);
   }
   return {
     updated: true,
@@ -2074,18 +2205,30 @@ function toPublicAccount(
 }
 
 async function fetchBookingsForAccountIdentity(accountId: string, email: string): Promise<BookingRecord[]> {
-  const cleanEmail = email.trim().toLowerCase().replace(/"/g, "");
+  assertDatabaseReady();
+  const cleanEmail = email.trim().toLowerCase();
+  const validEmail = isValidStrictEmail(cleanEmail);
   if (getSupabaseConfig()) {
-    const qs = new URLSearchParams({
-      select: "*",
-      or: `(account_id.eq.${accountId},email.ilike."${cleanEmail}")`,
-      order: "created_at.desc",
-      limit: "25",
-    });
+    const qs = new URLSearchParams(
+      validEmail
+        ? {
+            select: "*",
+            or: `(account_id.eq.${accountId},email.eq."${cleanEmail}")`,
+            order: "created_at.desc",
+            limit: "25",
+          }
+        : {
+            select: "*",
+            account_id: `eq.${accountId}`,
+            order: "created_at.desc",
+            limit: "25",
+          }
+    );
     const rows = await sbFetch<SbBookingRow[]>(`bookings?${qs.toString()}`).catch(async () => {
+      if (!validEmail) return [];
       const fallbackQs = new URLSearchParams({
         select: "*",
-        email: `ilike.${cleanEmail}`,
+        email: `eq.${cleanEmail}`,
         order: "created_at.desc",
         limit: "25",
       });
@@ -2094,7 +2237,7 @@ async function fetchBookingsForAccountIdentity(accountId: string, email: string)
     return (rows ?? []).map(mapSbBooking);
   }
   return memBookings
-    .filter((b) => b.accountId === accountId || b.email.trim().toLowerCase() === cleanEmail)
+    .filter((b) => b.accountId === accountId || (validEmail && b.email.trim().toLowerCase() === cleanEmail))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
@@ -2144,9 +2287,11 @@ async function syncAndSerializeAccount(acc: AthleteAccountRecord): Promise<Publi
 }
 
 async function fetchAccountRowByEmail(email: string): Promise<AthleteAccountRecord | null> {
+  assertDatabaseReady();
   const cleanEmail = email.trim().toLowerCase();
+  if (!isValidStrictEmail(cleanEmail)) return null;
   if (getSupabaseConfig()) {
-    const qs = new URLSearchParams({ select: "*", email: `ilike.${cleanEmail}`, limit: "1" });
+    const qs = new URLSearchParams({ select: "*", email: `eq.${cleanEmail}`, limit: "1" });
     const rows = await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`);
     return rows[0] ? mapSbAccount(rows[0]) : null;
   }
@@ -2154,7 +2299,9 @@ async function fetchAccountRowByEmail(email: string): Promise<AthleteAccountReco
 }
 
 async function fetchAccountRowById(id: string): Promise<AthleteAccountRecord | null> {
+  assertDatabaseReady();
   const cleanId = id.trim();
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(cleanId)) return null;
   if (getSupabaseConfig()) {
     const qs = new URLSearchParams({ select: "*", id: `eq.${cleanId}`, limit: "1" });
     const rows = await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`);
@@ -2165,79 +2312,107 @@ async function fetchAccountRowById(id: string): Promise<AthleteAccountRecord | n
 
 export async function createAthleteAccount(
   input: ValidatedRegisterInput & { passwordHash: string }
-): Promise<{ ok: true; account: PublicAthleteAccount } | { ok: false; status: number; error: string }> {
-  const existing = await fetchAccountRowByEmail(input.email);
-  if (existing) {
-    return {
-      ok: false,
-      status: 409,
-      error: "An account with this email already exists. Sign in instead.",
-    };
+): Promise<
+  | { ok: true; account: PublicAthleteAccount; pwEpoch: string }
+  | { ok: false; status: number; error: string }
+> {
+  assertDatabaseReady();
+  const cleanEmail = input.email.trim().toLowerCase();
+  if (!isValidStrictEmail(cleanEmail)) {
+    return { ok: false, status: 400, error: "Enter a valid email address for your FA Zone account." };
   }
 
-  const nowIso = new Date().toISOString();
-  const consentIso = input.privacyConsent ? nowIso : null;
+  return withKeyedLock(`acc-reg:${cleanEmail}`, async () => {
+    const existing = await fetchAccountRowByEmail(cleanEmail);
+    if (existing) {
+      return {
+        ok: false,
+        status: 409,
+        error: "An account with this email already exists. Sign in instead.",
+      };
+    }
 
-  let created: AthleteAccountRecord;
-  if (getSupabaseConfig()) {
-    const rows = await sbFetch<SbAthleteAccountRow[]>("athlete_accounts", {
-      method: "POST",
-      headers: { Prefer: "return=representation" },
-      body: JSON.stringify({
-        email: input.email.toLowerCase(),
-        password_hash: input.passwordHash,
-        full_name: input.fullName,
+    const nowIso = new Date().toISOString();
+    const consentIso = input.privacyConsent ? nowIso : null;
+
+    let created: AthleteAccountRecord;
+    if (getSupabaseConfig()) {
+      let rows: SbAthleteAccountRow[];
+      try {
+        rows = await sbFetch<SbAthleteAccountRow[]>("athlete_accounts", {
+          method: "POST",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({
+            email: cleanEmail,
+            password_hash: input.passwordHash,
+            full_name: input.fullName,
+            age: input.age,
+            phone: input.phone,
+            guardian_consent: input.guardianConsent,
+            guardian_name: input.guardianName,
+            guardian_phone: input.guardianPhone,
+            consent_accepted_at: consentIso,
+            has_paid_access: false,
+            training_state: {},
+            recovery_state: {},
+          }),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg.includes("23505") || msg.includes("409") || msg.toLowerCase().includes("duplicate")) {
+          return {
+            ok: false,
+            status: 409,
+            error: "An account with this email already exists. Sign in instead.",
+          };
+        }
+        throw err;
+      }
+      if (!rows[0]) {
+        throw new Error("Could not create athlete account.");
+      }
+      created = mapSbAccount(rows[0]);
+    } else {
+      created = {
+        id: `acc-${Date.now()}-${randomBytes(4).toString("hex")}`,
+        email: cleanEmail,
+        passwordHash: input.passwordHash,
+        fullName: input.fullName,
         age: input.age,
         phone: input.phone,
-        guardian_consent: input.guardianConsent,
-        guardian_name: input.guardianName,
-        guardian_phone: input.guardianPhone,
-        consent_accepted_at: consentIso,
-        has_paid_access: false,
-        training_state: {},
-        recovery_state: {},
-      }),
-    });
-    if (!rows[0]) {
-      throw new Error("Could not create athlete account.");
+        guardianConsent: input.guardianConsent,
+        guardianName: input.guardianName,
+        guardianPhone: input.guardianPhone,
+        consentAcceptedAt: consentIso,
+        hasPaidAccess: false,
+        paidProgramId: null,
+        paidAt: null,
+        resetOtpHash: null,
+        resetOtpExpiresAt: null,
+        resetOtpAttempts: 0,
+        resetOtpLockedUntil: null,
+        resetOtpSentAt: null,
+        trainingState: {},
+        recoveryState: {},
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      memAccounts.unshift(created);
     }
-    created = mapSbAccount(rows[0]);
-  } else {
-    created = {
-      id: `acc-${Date.now()}-${randomBytes(4).toString("hex")}`,
-      email: input.email.toLowerCase(),
-      passwordHash: input.passwordHash,
-      fullName: input.fullName,
-      age: input.age,
-      phone: input.phone,
-      guardianConsent: input.guardianConsent,
-      guardianName: input.guardianName,
-      guardianPhone: input.guardianPhone,
-      consentAcceptedAt: consentIso,
-      hasPaidAccess: false,
-      paidProgramId: null,
-      paidAt: null,
-      resetOtpHash: null,
-      resetOtpExpiresAt: null,
-      resetOtpAttempts: 0,
-      resetOtpLockedUntil: null,
-      resetOtpSentAt: null,
-      trainingState: {},
-      recoveryState: {},
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    memAccounts.unshift(created);
-  }
 
-  const synced = await syncAndSerializeAccount(created);
-  return { ok: true, account: synced };
+    const synced = await syncAndSerializeAccount(created);
+    return { ok: true, account: synced, pwEpoch: computeAccountPasswordEpoch(created.passwordHash) };
+  });
 }
 
 export async function authenticateAthleteAccount(
   email: string,
   password: string
-): Promise<{ ok: true; account: PublicAthleteAccount } | { ok: false; status: number; error: string }> {
+): Promise<
+  | { ok: true; account: PublicAthleteAccount; pwEpoch: string }
+  | { ok: false; status: number; error: string }
+> {
+  assertDatabaseReady();
   const row = await fetchAccountRowByEmail(email);
   if (!row || !verifyPasswordScrypt(password, row.passwordHash)) {
     return {
@@ -2247,12 +2422,25 @@ export async function authenticateAthleteAccount(
     };
   }
   const account = await syncAndSerializeAccount(row);
-  return { ok: true, account };
+  return { ok: true, account, pwEpoch: computeAccountPasswordEpoch(row.passwordHash) };
 }
 
 export async function getAthleteAccountById(accountId: string): Promise<PublicAthleteAccount | null> {
+  assertDatabaseReady();
   const row = await fetchAccountRowById(accountId);
   if (!row) return null;
+  return syncAndSerializeAccount(row);
+}
+
+export async function verifyAccountSessionAgainstStore(
+  accountId: string,
+  pwEpoch: string
+): Promise<PublicAthleteAccount | null> {
+  assertDatabaseReady();
+  const row = await fetchAccountRowById(accountId);
+  if (!row || !isPasswordEpochValid(row.passwordHash, pwEpoch)) {
+    return null;
+  }
   return syncAndSerializeAccount(row);
 }
 
@@ -2262,158 +2450,218 @@ export async function requestAccountPasswordReset(
   | { ok: true; fullName: string; email: string; otpCode: string; expiresMinutes: number }
   | { ok: false; status: number; error: string }
 > {
-  const row = await fetchAccountRowByEmail(email);
-  if (!row) {
-    return { ok: false, status: 404, error: "No matching account." };
-  }
-  const nowMs = Date.now();
-  const lockedUntilMs = row.resetOtpLockedUntil ? Date.parse(row.resetOtpLockedUntil) : 0;
-  if (lockedUntilMs > nowMs) {
-    const mins = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
-    return { ok: false, status: 429, error: `Password reset temporarily locked. Try again in ${mins} min.` };
-  }
-  const sentAtMs = row.resetOtpSentAt ? Date.parse(row.resetOtpSentAt) : 0;
-  if (sentAtMs > 0 && nowMs - sentAtMs < OTP_RESEND_COOLDOWN_MS) {
-    const waitSec = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - (nowMs - sentAtMs)) / 1000));
-    return { ok: false, status: 429, error: `Wait ${waitSec}s before requesting another reset code.` };
+  assertDatabaseReady();
+  const cleanEmail = email.trim().toLowerCase();
+  if (!isValidStrictEmail(cleanEmail)) {
+    return { ok: false, status: 400, error: "Enter a valid account email address." };
   }
 
-  const otpCode = generateSixDigitOtp();
-  const otpHash = hashAccountResetOtp(row.email, otpCode);
-  if (!otpHash) {
-    return { ok: false, status: 500, error: "Reset code generation failed." };
-  }
-  const expiresAtIso = new Date(nowMs + 15 * 60 * 1000).toISOString();
-  const sentIso = new Date(nowMs).toISOString();
+  return withKeyedLock(`acc-reset:${cleanEmail}`, async () => {
+    const row = await fetchAccountRowByEmail(cleanEmail);
+    if (!row) {
+      return { ok: false, status: 404, error: "No matching account." };
+    }
+    const nowMs = Date.now();
+    const lockedUntilMs = row.resetOtpLockedUntil ? Date.parse(row.resetOtpLockedUntil) : 0;
+    if (lockedUntilMs > nowMs) {
+      const mins = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
+      return { ok: false, status: 429, error: `Password reset temporarily locked. Try again in ${mins} min.` };
+    }
+    const sentAtMs = row.resetOtpSentAt ? Date.parse(row.resetOtpSentAt) : 0;
+    if (sentAtMs > 0 && nowMs - sentAtMs < OTP_RESEND_COOLDOWN_MS) {
+      const waitSec = Math.max(1, Math.ceil((OTP_RESEND_COOLDOWN_MS - (nowMs - sentAtMs)) / 1000));
+      return { ok: false, status: 429, error: `Wait ${waitSec}s before requesting another reset code.` };
+    }
 
-  if (getSupabaseConfig()) {
-    const qs = new URLSearchParams({ id: `eq.${row.id}` });
-    await sbFetch(`athlete_accounts?${qs.toString()}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        reset_otp_hash: otpHash,
-        reset_otp_expires_at: expiresAtIso,
-        reset_otp_sent_at: sentIso,
-        reset_otp_attempts: 0,
-        reset_otp_locked_until: null,
-      }),
-    });
-  } else {
-    row.resetOtpHash = otpHash;
-    row.resetOtpExpiresAt = expiresAtIso;
-    row.resetOtpSentAt = sentIso;
-    row.resetOtpAttempts = 0;
-    row.resetOtpLockedUntil = null;
-  }
+    const otpCode = generateSixDigitOtp();
+    const otpHash = hashAccountResetOtp(row.email, otpCode);
+    if (!otpHash) {
+      return { ok: false, status: 500, error: "Reset code generation failed." };
+    }
+    const expiresAtIso = new Date(nowMs + 15 * 60 * 1000).toISOString();
+    const sentIso = new Date(nowMs).toISOString();
 
-  return {
-    ok: true,
-    fullName: row.fullName,
-    email: row.email,
-    otpCode,
-    expiresMinutes: 15,
-  };
+    if (getSupabaseConfig()) {
+      const qs = new URLSearchParams({ id: `eq.${row.id}` });
+      await sbFetch(`athlete_accounts?${qs.toString()}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          reset_otp_hash: otpHash,
+          reset_otp_expires_at: expiresAtIso,
+          reset_otp_sent_at: sentIso,
+          reset_otp_attempts: 0,
+          reset_otp_locked_until: null,
+        }),
+      });
+    } else {
+      row.resetOtpHash = otpHash;
+      row.resetOtpExpiresAt = expiresAtIso;
+      row.resetOtpSentAt = sentIso;
+      row.resetOtpAttempts = 0;
+      row.resetOtpLockedUntil = null;
+    }
+
+    return {
+      ok: true,
+      fullName: row.fullName,
+      email: row.email,
+      otpCode,
+      expiresMinutes: 15,
+    };
+  });
 }
 
 export async function verifyAndResetAccountPassword(
   email: string,
   otpCode: string,
   nextPasswordHash: string
-): Promise<{ ok: true; account: PublicAthleteAccount } | { ok: false; status: number; error: string }> {
-  const row = await fetchAccountRowByEmail(email);
-  if (!row) {
-    return { ok: false, status: 401, error: "Invalid email or verification code." };
+): Promise<
+  | { ok: true; account: PublicAthleteAccount; pwEpoch: string }
+  | { ok: false; status: number; error: string }
+> {
+  assertDatabaseReady();
+  const cleanEmail = email.trim().toLowerCase();
+  if (!isValidStrictEmail(cleanEmail)) {
+    return { ok: false, status: 400, error: "Enter a valid account email address." };
   }
 
-  const nowMs = Date.now();
-  const lockedUntilMs = row.resetOtpLockedUntil ? Date.parse(row.resetOtpLockedUntil) : 0;
-  if (lockedUntilMs > nowMs) {
-    const mins = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
-    return { ok: false, status: 429, error: `Too many failed codes. Try again in ${mins} min.` };
-  }
+  return withKeyedLock(`acc-reset:${cleanEmail}`, async () => {
+    const row = await fetchAccountRowByEmail(cleanEmail);
+    if (!row) {
+      return { ok: false, status: 401, error: "Invalid email or verification code." };
+    }
 
-  const expMs = row.resetOtpExpiresAt ? Date.parse(row.resetOtpExpiresAt) : 0;
-  if (!row.resetOtpHash || expMs < nowMs) {
-    return { ok: false, status: 401, error: "Reset code expired or missing. Request a new code." };
-  }
+    const nowMs = Date.now();
+    const lockedUntilMs = row.resetOtpLockedUntil ? Date.parse(row.resetOtpLockedUntil) : 0;
+    if (lockedUntilMs > nowMs) {
+      const mins = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
+      return { ok: false, status: 429, error: `Too many failed codes. Try again in ${mins} min.` };
+    }
 
-  if (!verifyAccountResetOtpHash(row.email, otpCode, row.resetOtpHash)) {
-    const attempts = row.resetOtpAttempts + 1;
-    const lockedIso = attempts >= MAX_PORTAL_FAILED_ATTEMPTS ? new Date(nowMs + PORTAL_LOCKOUT_MS).toISOString() : null;
+    const expMs = row.resetOtpExpiresAt ? Date.parse(row.resetOtpExpiresAt) : 0;
+    if (!row.resetOtpHash || expMs < nowMs) {
+      return { ok: false, status: 401, error: "Reset code expired or missing. Request a new code." };
+    }
+
+    if (!verifyAccountResetOtpHash(row.email, otpCode, row.resetOtpHash)) {
+      const attempts = row.resetOtpAttempts + 1;
+      const locked = attempts >= MAX_PORTAL_FAILED_ATTEMPTS;
+      const lockedIso = locked ? new Date(nowMs + PORTAL_LOCKOUT_MS).toISOString() : null;
+      if (getSupabaseConfig()) {
+        const qs = new URLSearchParams({
+          id: `eq.${row.id}`,
+          reset_otp_attempts: `eq.${row.resetOtpAttempts}`,
+        });
+        await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`, {
+          method: "PATCH",
+          headers: { Prefer: "return=representation" },
+          body: JSON.stringify({
+            reset_otp_attempts: attempts,
+            reset_otp_locked_until: lockedIso,
+          }),
+        }).catch(() => []);
+      } else {
+        row.resetOtpAttempts = attempts;
+        row.resetOtpLockedUntil = lockedIso;
+      }
+      return {
+        ok: false,
+        status: locked ? 429 : 401,
+        error: locked
+          ? "Too many failed codes. Password reset locked for 15 minutes."
+          : "Invalid or expired reset verification code.",
+      };
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
     if (getSupabaseConfig()) {
-      const qs = new URLSearchParams({ id: `eq.${row.id}` });
-      await sbFetch(`athlete_accounts?${qs.toString()}`, {
+      const qs = new URLSearchParams({
+        id: `eq.${row.id}`,
+        reset_otp_hash: `eq.${row.resetOtpHash}`,
+      });
+      const updated = await sbFetch<SbAthleteAccountRow[]>(`athlete_accounts?${qs.toString()}`, {
         method: "PATCH",
+        headers: { Prefer: "return=representation" },
         body: JSON.stringify({
-          reset_otp_attempts: attempts,
-          reset_otp_locked_until: lockedIso,
+          password_hash: nextPasswordHash,
+          reset_otp_hash: null,
+          reset_otp_expires_at: null,
+          reset_otp_attempts: 0,
+          reset_otp_locked_until: null,
+          updated_at: nowIso,
         }),
       });
+      if (!updated[0]) {
+        return { ok: false, status: 401, error: "Reset code already consumed or expired." };
+      }
+      row.passwordHash = nextPasswordHash;
     } else {
-      row.resetOtpAttempts = attempts;
-      row.resetOtpLockedUntil = lockedIso;
+      row.passwordHash = nextPasswordHash;
+      row.resetOtpHash = null;
+      row.resetOtpExpiresAt = null;
+      row.resetOtpAttempts = 0;
+      row.resetOtpLockedUntil = null;
+      row.updatedAt = nowIso;
     }
-    return { ok: false, status: 401, error: "Invalid or expired reset verification code." };
-  }
 
-  const nowIso = new Date(nowMs).toISOString();
-  if (getSupabaseConfig()) {
-    const qs = new URLSearchParams({ id: `eq.${row.id}` });
-    await sbFetch(`athlete_accounts?${qs.toString()}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        password_hash: nextPasswordHash,
-        reset_otp_hash: null,
-        reset_otp_expires_at: null,
-        reset_otp_attempts: 0,
-        reset_otp_locked_until: null,
-        updated_at: nowIso,
-      }),
-    });
-  } else {
-    row.passwordHash = nextPasswordHash;
-    row.resetOtpHash = null;
-    row.resetOtpExpiresAt = null;
-    row.resetOtpAttempts = 0;
-    row.resetOtpLockedUntil = null;
-    row.updatedAt = nowIso;
-  }
-
-  return { ok: true, account: await syncAndSerializeAccount(row) };
+    return {
+      ok: true,
+      account: await syncAndSerializeAccount(row),
+      pwEpoch: computeAccountPasswordEpoch(nextPasswordHash),
+    };
+  });
 }
 
 export async function grantAccountPaidAccessByBooking(booking: BookingRecord): Promise<void> {
   if (!isBookingEntitled(booking)) return;
   const paidIso = booking.paidAt || new Date().toISOString();
+  const cleanEmail = booking.email.trim().toLowerCase();
+  const validEmail = isValidStrictEmail(cleanEmail);
 
   if (getSupabaseConfig()) {
-    const cleanEmail = booking.email.trim().toLowerCase().replace(/"/g, "");
-    const qs = new URLSearchParams(
-      booking.accountId
-        ? { or: `(id.eq.${booking.accountId},email.ilike."${cleanEmail}")` }
-        : { email: `ilike.${cleanEmail}` }
-    );
-    await sbFetch(`athlete_accounts?${qs.toString()}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        has_paid_access: true,
-        paid_program_id: booking.programId,
-        paid_at: paidIso,
-        updated_at: new Date().toISOString(),
-      }),
-    }).catch(() => {});
-    return;
-  }
-
-  const cleanEmail = booking.email.trim().toLowerCase();
-  for (const acc of memAccounts) {
-    if (acc.id === booking.accountId || acc.email.trim().toLowerCase() === cleanEmail) {
-      acc.hasPaidAccess = true;
-      acc.paidProgramId = booking.programId;
-      acc.paidAt = paidIso;
-      acc.updatedAt = new Date().toISOString();
+    const qs =
+      booking.accountId && validEmail
+        ? new URLSearchParams({ or: `(id.eq.${booking.accountId},email.eq."${cleanEmail}")` })
+        : booking.accountId
+          ? new URLSearchParams({ id: `eq.${booking.accountId}` })
+          : validEmail
+            ? new URLSearchParams({ email: `eq.${cleanEmail}` })
+            : null;
+    if (qs) {
+      await sbFetch(`athlete_accounts?${qs.toString()}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          has_paid_access: true,
+          paid_program_id: booking.programId,
+          paid_at: paidIso,
+          updated_at: new Date().toISOString(),
+        }),
+      }).catch(() => {});
+    }
+  } else {
+    for (const acc of memAccounts) {
+      if (acc.id === booking.accountId || (validEmail && acc.email.trim().toLowerCase() === cleanEmail)) {
+        acc.hasPaidAccess = true;
+        acc.paidProgramId = booking.programId;
+        acc.paidAt = paidIso;
+        acc.updatedAt = new Date().toISOString();
+      }
     }
   }
+
+  // Only backfill baseline body measurements after booking payment clears
+  await seedAccountBaselineProfileFromBooking(
+    booking.accountId,
+    {
+      email: booking.email,
+      fullName: booking.athleteName,
+      age: booking.age,
+      heightCm: booking.heightCm,
+      weightKg: booking.weightKg,
+      standingReachCm: booking.standingReachCm,
+    },
+    { allowVerifiedPaidEmailMatch: true }
+  ).catch(() => {});
 }
 
 export async function getAccountAppData(accountId: string): Promise<
@@ -2426,6 +2674,7 @@ export async function getAccountAppData(accountId: string): Promise<
     }
   | { ok: false; status: number; error: string; account?: PublicAthleteAccount }
 > {
+  assertDatabaseReady();
   const row = await fetchAccountRowById(accountId);
   if (!row) {
     return { ok: false, status: 401, error: "Account session expired. Sign in again." };
@@ -2462,6 +2711,40 @@ export async function getAccountAppData(accountId: string): Promise<
   };
 }
 
+function mergeSyncRecordArray<T extends Record<string, unknown>>(
+  existingRaw: unknown,
+  incomingRaw: unknown,
+  keyField: string,
+  maxItems: number,
+  sortMode: "desc_completed" | "asc_created" | "asc_date"
+): T[] {
+  const map = new Map<string, T>();
+  const addList = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as T;
+      const k = rec[keyField];
+      if (typeof k === "string" && k.trim()) {
+        map.set(k, rec);
+      }
+    }
+  };
+  addList(existingRaw);
+  addList(incomingRaw);
+  const combined = Array.from(map.values());
+  if (sortMode === "desc_completed") {
+    combined.sort((a, b) => Date.parse(String(b.completedAt ?? "")) - Date.parse(String(a.completedAt ?? "")));
+    return combined.slice(0, maxItems);
+  }
+  if (sortMode === "asc_created") {
+    combined.sort((a, b) => Date.parse(String(a.createdAt ?? "")) - Date.parse(String(b.createdAt ?? "")));
+    return combined.slice(-maxItems);
+  }
+  combined.sort((a, b) => String(a.manilaDate ?? "").localeCompare(String(b.manilaDate ?? "")));
+  return combined.slice(-maxItems);
+}
+
 export async function syncAccountOfflineState(
   accountId: string,
   patch: {
@@ -2472,6 +2755,7 @@ export async function syncAccountOfflineState(
   | { ok: true; account: PublicAthleteAccount }
   | { ok: false; status: number; error: string }
 > {
+  assertDatabaseReady();
   const row = await fetchAccountRowById(accountId);
   if (!row) {
     return { ok: false, status: 401, error: "Sign in before syncing workouts." };
@@ -2485,8 +2769,41 @@ export async function syncAccountOfflineState(
     };
   }
 
-  const nextTraining = patch.trainingState ? { ...row.trainingState, ...patch.trainingState } : row.trainingState;
-  const nextRecovery = patch.recoveryState ? { ...row.recoveryState, ...patch.recoveryState } : row.recoveryState;
+  const nextTraining: Record<string, unknown> = patch.trainingState
+    ? {
+        ...row.trainingState,
+        ...patch.trainingState,
+        workouts: mergeSyncRecordArray(
+          row.trainingState?.workouts,
+          patch.trainingState.workouts,
+          "id",
+          40,
+          "desc_completed"
+        ),
+        jumps: mergeSyncRecordArray(
+          row.trainingState?.jumps,
+          patch.trainingState.jumps,
+          "id",
+          60,
+          "asc_created"
+        ),
+      }
+    : row.trainingState;
+
+  const nextRecovery: Record<string, unknown> = patch.recoveryState
+    ? {
+        ...row.recoveryState,
+        ...patch.recoveryState,
+        checkins: mergeSyncRecordArray(
+          row.recoveryState?.checkins,
+          patch.recoveryState.checkins,
+          "manilaDate",
+          45,
+          "asc_date"
+        ),
+      }
+    : row.recoveryState;
+
   const nowIso = new Date().toISOString();
 
   if (getSupabaseConfig()) {
@@ -2500,7 +2817,9 @@ export async function syncAccountOfflineState(
         updated_at: nowIso,
       }),
     });
-    const finalRow = updatedRows[0] ? mapSbAccount(updatedRows[0]) : { ...row, trainingState: nextTraining, recoveryState: nextRecovery, updatedAt: nowIso };
+    const finalRow = updatedRows[0]
+      ? mapSbAccount(updatedRows[0])
+      : { ...row, trainingState: nextTraining, recoveryState: nextRecovery, updatedAt: nowIso };
     return { ok: true, account: await syncAndSerializeAccount(finalRow) };
   }
 

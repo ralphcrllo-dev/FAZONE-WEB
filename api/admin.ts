@@ -16,6 +16,7 @@ import {
   adminReviewVideo,
   adminToggleInquiryResolved,
   adminUpdateBookingStatus,
+  DatabaseConfigurationError,
   getAdminSnapshot,
   syncCatalogProgramsToSupabase,
   type BookingRecordStatus,
@@ -42,7 +43,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       const offset = Math.max(0, Number(q.get("offset")) || 0);
       const snap = await getAdminSnapshot({ limit, offset });
       return sendJson(res, 200, { authenticated: true, ...snap });
-    } catch {
+    } catch (err) {
+      if (err instanceof DatabaseConfigurationError) {
+        return sendJson(res, 503, { error: err.message });
+      }
       return sendJson(res, 500, { error: "Failed to load admin snapshot." });
     }
   }
@@ -160,7 +164,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     return sendJson(res, 400, { error: "Unknown admin action." });
-  } catch {
+  } catch (err) {
+    if (err instanceof DatabaseConfigurationError) {
+      return sendJson(res, 503, { error: err.message });
+    }
     return sendJson(res, 500, { error: "Coach admin operation failed." });
   }
 }

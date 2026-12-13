@@ -66,6 +66,10 @@ export default function AppWorkspace({
   );
   const [canInstall, setCanInstall] = useState(() => hasInstallPrompt());
   const [refreshingPayStatus, setRefreshingPayStatus] = useState(false);
+  const [refreshPayError, setRefreshPayError] = useState<string | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncingNow, setSyncingNow] = useState(false);
 
   const [prefs, setPrefs] = useState<AppPreferencesRecord | null>(null);
   const [profile, setProfile] = useState<AthleteProfileLocal | null>(null);
@@ -90,51 +94,67 @@ export default function AppWorkspace({
   }, []);
 
   const loadLocalWorkspace = useCallback(async (acc: PublicAthleteAccount) => {
-    const prof = await ensureAthleteProfileForAccount({
-      accountId: acc.id,
-      fullName: acc.fullName,
-      age: acc.age,
-      trainingState: acc.trainingState,
-    });
-    await hydrateFromRemoteAccount(prof.id, acc);
+    setWorkspaceError(null);
+    try {
+      const prof = await ensureAthleteProfileForAccount({
+        accountId: acc.id,
+        fullName: acc.fullName,
+        age: acc.age,
+        trainingState: acc.trainingState,
+      });
+      await hydrateFromRemoteAccount(prof.id, acc);
 
-    const [p, w, j, cList, tCheck, blobs] = await Promise.all([
-      getAppPreferences(),
-      listWorkoutSessions(prof.id),
-      listJumpMeasurements(prof.id),
-      listRecoveryCheckins(prof.id),
-      getTodayRecoveryCheckin(prof.id),
-      listMediaBlobs(prof.id),
-    ]);
+      const [p, w, j, cList, tCheck, blobs] = await Promise.all([
+        getAppPreferences(),
+        listWorkoutSessions(prof.id),
+        listJumpMeasurements(prof.id),
+        listRecoveryCheckins(prof.id),
+        getTodayRecoveryCheckin(prof.id),
+        listMediaBlobs(prof.id),
+      ]);
 
-    const unsynced =
-      w.filter((x) => x.syncStatus === "pending").length +
-      j.filter((x) => x.syncStatus === "pending").length +
-      cList.filter((x) => x.syncStatus === "pending").length;
+      const unsynced =
+        w.filter((x) => x.syncStatus === "pending").length +
+        j.filter((x) => x.syncStatus === "pending").length +
+        cList.filter((x) => x.syncStatus === "pending").length;
 
-    setPrefs(p);
-    setProfile(prof);
-    setRunnerWeek(prof.currentWeek);
-    setRunnerDay(prof.currentDay);
-    setWorkouts(w);
-    setMeasurements(j);
-    setRecentCheckins(cList);
-    setTodayCheckin(tCheck);
-    setMediaBlobs(blobs);
-    setPendingSyncCount(unsynced);
+      setPrefs(p);
+      setProfile(prof);
+      setRunnerWeek(prof.currentWeek);
+      setRunnerDay(prof.currentDay);
+      setWorkouts(w);
+      setMeasurements(j);
+      setRecentCheckins(cList);
+      setTodayCheckin(tCheck);
+      setMediaBlobs(blobs);
+      setPendingSyncCount(unsynced);
+    } catch (err) {
+      setWorkspaceError(
+        err instanceof Error
+          ? `Could not initialize offline training storage: ${err.message}`
+          : "Could not initialize local training storage on this browser."
+      );
+    }
   }, []);
 
-  // Verify Account Session Online OR Offline via IndexedDB
+  // Verify Account Session Online (authoritative) OR Offline via IndexedDB
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        // When online and not yet confirmed paid, refresh from server first so pending payment refs
-        // or recent Coach Admin confirmations reflect immediately upon navigating back to #/app.
-        if (isOnline && (!account || !account.hasPaidAccess)) {
+        if (isOnline) {
           const live = await authGetSession().catch(() => null);
           if (!active) return;
-          if (live?.authenticated && live.account) {
+          if (live !== null) {
+            if (!live.authenticated || !live.account) {
+              await clearCachedAccountSession().catch(() => {});
+              if (active) {
+                onAccountChange(null);
+                setProfile(null);
+                setCheckingAccess(false);
+              }
+              return;
+            }
             const changed =
               !account ||
               live.account.id !== account.id ||
@@ -159,6 +179,8 @@ export default function AppWorkspace({
             });
             if (live.account.hasPaidAccess) {
               await loadLocalWorkspace(live.account);
+            } else if (active) {
+              setProfile(null);
             }
             if (active) setCheckingAccess(false);
             return;
@@ -221,31 +243,52 @@ export default function AppWorkspace({
     };
   }, [account, isOnline, loadLocalWorkspace, onAccountChange]);
 
+  const flushSyncWithFeedback = useCallback(
+    async (profileId: string, activeAccount: PublicAthleteAccount, reloadAfter = false) => {
+      setSyncingNow(true);
+      try {
+        const res = await flushOfflineSyncQueue(profileId, (payload) =>
+          portalApiCall({ action: "sync_offline_state", ...payload })
+        );
+        if (res.synced) {
+          setPendingSyncCount(0);
+          setSyncError(null);
+          if (reloadAfter && res.count > 0) {
+            await loadLocalWorkspace(activeAccount);
+          }
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Could not sync workouts to cloud yet.";
+        setSyncError(`${message} Your logs remain safely saved offline.`);
+      } finally {
+        setSyncingNow(false);
+      }
+    },
+    [loadLocalWorkspace]
+  );
+
   // Auto-flush IndexedDB sync queue whenever signal is available
   useEffect(() => {
     if (!isOnline || !account?.hasPaidAccess || !profile) return;
-    flushOfflineSyncQueue(profile.id, (payload) =>
-      portalApiCall({ action: "sync_offline_state", ...payload })
-    )
-      .then(async (res) => {
-        if (res.synced && res.count > 0) {
-          setPendingSyncCount(0);
-          await loadLocalWorkspace(account);
-        }
-      })
-      .catch(() => {});
-  }, [isOnline, account, profile, loadLocalWorkspace]);
+    void flushSyncWithFeedback(profile.id, account, true);
+  }, [isOnline, account, profile, flushSyncWithFeedback]);
 
   const handleRefreshPaymentStatus = async () => {
     setRefreshingPayStatus(true);
+    setRefreshPayError(null);
     try {
       const res = await authGetSession();
-      if (res.authenticated && res.account) {
-        onAccountChange(res.account);
-        if (res.account.hasPaidAccess) {
-          await loadLocalWorkspace(res.account);
-        }
+      if (!res.authenticated || !res.account) {
+        await clearCachedAccountSession().catch(() => {});
+        onAccountChange(null);
+        return;
       }
+      onAccountChange(res.account);
+      if (res.account.hasPaidAccess) {
+        await loadLocalWorkspace(res.account);
+      }
+    } catch (err) {
+      setRefreshPayError(err instanceof Error ? err.message : "Could not reach server to check status.");
     } finally {
       setRefreshingPayStatus(false);
     }
@@ -301,7 +344,6 @@ export default function AppWorkspace({
             <div className="gate-card__icon">
               <Icon name="lock" size={30} />
             </div>
-            <span className="eyebrow">Account Required</span>
             <h1 className="gate-card__title">Sign in to open the FA Zone App</h1>
             <p className="muted" style={{ margin: 0, lineHeight: 1.55 }}>
               Sign in with your athlete account email and password. Paid accounts work online and when signal drops at the court.
@@ -329,14 +371,14 @@ export default function AppWorkspace({
             <div className="gate-card__icon is-warn">
               <Icon name="lock" size={30} />
             </div>
-            <span className="eyebrow" style={{ color: "#fbbf24" }}>
-              {account.pendingBookingNumber ? "Payment Pending Coach Verification" : "One-Time Unlock Required"}
-            </span>
             <h1 className="gate-card__title">
               {account.pendingBookingNumber
                 ? "Your payment reference is under review"
                 : "Unlock the FA Zone Jump System"}
             </h1>
+            <span className="inline-status-chip inline-status-chip--warn">
+              {account.pendingBookingNumber ? "Payment Pending Coach Verification" : "One-Time Unlock Required"}
+            </span>
             <p className="muted" style={{ margin: 0, lineHeight: 1.55 }}>
               {account.pendingBookingNumber ? (
                 <>
@@ -358,6 +400,11 @@ export default function AppWorkspace({
             </div>
 
             <div style={{ display: "grid", gap: "0.65rem", width: "100%", marginTop: "0.5rem" }}>
+              {refreshPayError && (
+                <div className="error-box" role="alert" style={{ textAlign: "left" }}>
+                  {refreshPayError}
+                </div>
+              )}
               {account.pendingBookingNumber ? (
                 <button
                   type="button"
@@ -392,20 +439,41 @@ export default function AppWorkspace({
     );
   }
 
-  if (!profile || !activePlan || !todayCheckin || !prefs) {
-    return null;
+  if (workspaceError || !profile || !activePlan || !todayCheckin || !prefs) {
+    return (
+      <div className="flow">
+        <div className="flow-inner" style={{ maxWidth: "34rem" }}>
+          <div className="gate-card">
+            <h1 className="gate-card__title">Could not open offline training storage</h1>
+            <p className="muted" style={{ margin: 0, lineHeight: 1.55 }}>
+              {workspaceError ||
+                "IndexedDB storage may be disabled or full in Private Browsing mode. Free device storage or use a regular browser window."}
+            </p>
+            <div style={{ display: "grid", gap: "0.65rem", width: "100%", marginTop: "0.5rem" }}>
+              <button
+                type="button"
+                className="fa-btn fa-btn--primary fa-btn--block"
+                onClick={() => {
+                  if (account) void loadLocalWorkspace(account);
+                }}
+              >
+                <Icon name="refresh" size={16} />
+                Retry Loading Workspace
+              </button>
+              <button type="button" className="fa-btn fa-btn--ghost fa-btn--block" onClick={handleSignOut}>
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const syncAfterWrite = () => {
     setPendingSyncCount((c) => c + 1);
-    if (isOnline) {
-      flushOfflineSyncQueue(profile.id, (payload) =>
-        portalApiCall({ action: "sync_offline_state", ...payload })
-      )
-        .then((res) => {
-          if (res.synced) setPendingSyncCount(0);
-        })
-        .catch(() => {});
+    if (isOnline && account) {
+      void flushSyncWithFeedback(profile.id, account, false);
     }
   };
 
@@ -509,6 +577,30 @@ export default function AppWorkspace({
   return (
     <div className="app-workspace">
       <div className="app-workspace__inner">
+        {syncError && (
+          <div className="error-box" role="status" style={{ marginBottom: "0.9rem", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+            <span>{syncError}</span>
+            <div style={{ display: "flex", gap: "0.5rem" }}>
+              <button
+                type="button"
+                className="fa-btn fa-btn--ghost fa-btn--small"
+                disabled={syncingNow || !isOnline}
+                onClick={() => {
+                  if (account && profile) void flushSyncWithFeedback(profile.id, account, false);
+                }}
+              >
+                {syncingNow ? "Syncing..." : "Retry Sync"}
+              </button>
+              <button
+                type="button"
+                className="fa-btn fa-btn--ghost fa-btn--small"
+                onClick={() => setSyncError(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {activeTab === "today" && (
           <TodayView
             profile={profile}
@@ -586,6 +678,11 @@ export default function AppWorkspace({
             profileId={profile.id}
             bodyWeightKg={profile.weightKg}
             lengthUnit={prefs.lengthUnit}
+            measurements={measurements}
+            onToggleLengthUnit={async () => {
+              const next = await saveAppPreferences({ lengthUnit: prefs.lengthUnit === "cm" ? "in" : "cm" });
+              setPrefs(next);
+            }}
             onSaveJumpMeasurement={handleSaveJumpMeasurement}
           />
         )}

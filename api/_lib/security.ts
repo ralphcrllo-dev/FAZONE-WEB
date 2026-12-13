@@ -62,6 +62,20 @@ export function checkRateLimit(
   return { allowed: true, retryAfterSec: 0 };
 }
 
+export function isValidStrictEmail(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length < 5 || trimmed.length > 120) return false;
+  if (trimmed.includes("..")) return false;
+  const atIdx = trimmed.indexOf("@");
+  if (atIdx <= 0 || trimmed.indexOf("@", atIdx + 1) >= 0) return false;
+  const domain = trimmed.slice(atIdx + 1);
+  const tld = domain.split(".").pop() ?? "";
+  if (!/^[a-z]{2,24}$/i.test(tld)) return false;
+  return /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(
+    trimmed
+  );
+}
+
 export function cleanText(value: unknown, maxLen: number): string {
   if (typeof value !== "string") return "";
   return value
@@ -344,15 +358,39 @@ export function verifyPortalSessionCookie(req: ApiRequest): string | null {
   return sha256Equal(sig, expectedSig) ? code.toUpperCase() : null;
 }
 
-export function createAccountSessionCookie(accountId: string, req?: ApiRequest): string | null {
+export function computeAccountPasswordEpoch(passwordHash: string): string {
+  return createHash("sha256").update(`acc-pw-epoch:${passwordHash}`).digest("hex").slice(0, 12);
+}
+
+export function isPasswordEpochValid(expectedHash: string, tokenEpoch: string): boolean {
+  if (!/^[0-9a-f]{12}$/i.test(tokenEpoch)) return false;
+  return sha256Equal(computeAccountPasswordEpoch(expectedHash), tokenEpoch.toLowerCase());
+}
+
+export function createAccountSessionCookieFromEpoch(
+  accountId: string,
+  pwEpoch: string,
+  req?: ApiRequest
+): string | null {
   const key = deriveScopedKey("account");
   const cleanId = accountId.trim();
-  if (!key || !/^[a-zA-Z0-9_-]{6,64}$/.test(cleanId)) return null;
+  const cleanEpoch = pwEpoch.trim().toLowerCase();
+  if (!key || !/^[a-zA-Z0-9_-]{6,64}$/.test(cleanId) || !/^[0-9a-f]{12}$/.test(cleanEpoch)) {
+    return null;
+  }
   const exp = Math.floor(Date.now() / 1000) + ACCOUNT_SESSION_TTL_SEC;
-  const payload = `account.${cleanId}.${exp}`;
+  const payload = `account.${cleanId}.${cleanEpoch}.${exp}`;
   const sig = createHmac("sha256", key).update(payload).digest("hex");
   const secure = shouldUseSecureCookie(req);
   return buildCookieHeader(getCookieName(ACCOUNT_COOKIE_NAME, req), `${payload}.${sig}`, ACCOUNT_SESSION_TTL_SEC, secure);
+}
+
+export function createAccountSessionCookie(
+  accountId: string,
+  passwordHash: string,
+  req?: ApiRequest
+): string | null {
+  return createAccountSessionCookieFromEpoch(accountId, computeAccountPasswordEpoch(passwordHash), req);
 }
 
 export function clearAccountSessionCookie(req?: ApiRequest): string {
@@ -360,21 +398,29 @@ export function clearAccountSessionCookie(req?: ApiRequest): string {
   return buildCookieHeader(getCookieName(ACCOUNT_COOKIE_NAME, req), "", 0, secure);
 }
 
-export function verifyAccountSessionCookie(req: ApiRequest): string | null {
+export function verifyAccountSessionClaims(
+  req: ApiRequest
+): { accountId: string; pwEpoch: string } | null {
   const key = deriveScopedKey("account");
   if (!key) return null;
   const cookies = parseCookies(req);
   const raw = cookies[getCookieName(ACCOUNT_COOKIE_NAME, req)] || cookies[`__Host-${ACCOUNT_COOKIE_NAME}`] || cookies[ACCOUNT_COOKIE_NAME];
   if (!raw) return null;
   const parts = raw.split(".");
-  if (parts.length !== 4) return null;
-  const [role, accountId, expStr, sig] = parts;
-  if (role !== "account" || !accountId || !expStr || !sig) return null;
-  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(accountId)) return null;
+  if (parts.length !== 5) return null;
+  const [role, accountId, pwEpoch, expStr, sig] = parts;
+  if (role !== "account" || !accountId || !pwEpoch || !expStr || !sig) return null;
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(accountId) || !/^[0-9a-f]{12}$/i.test(pwEpoch)) return null;
   const exp = Number(expStr);
   if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return null;
-  const expectedSig = createHmac("sha256", key).update(`${role}.${accountId}.${expStr}`).digest("hex");
-  return sha256Equal(sig, expectedSig) ? accountId : null;
+  const expectedSig = createHmac("sha256", key)
+    .update(`${role}.${accountId}.${pwEpoch}.${expStr}`)
+    .digest("hex");
+  return sha256Equal(sig, expectedSig) ? { accountId, pwEpoch: pwEpoch.toLowerCase() } : null;
+}
+
+export function verifyAccountSessionCookie(req: ApiRequest): string | null {
+  return verifyAccountSessionClaims(req)?.accountId ?? null;
 }
 
 export function isTurnstileRequired(): boolean {
@@ -622,7 +668,7 @@ export function validateBookingBody(
   }
 
   const email = cleanText(body.email, 120).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+  if (!isValidStrictEmail(email)) {
     return { ok: false, error: "Enter a valid email address for your booking ticket." };
   }
 
@@ -644,9 +690,38 @@ export function validateBookingBody(
     }
     heightCm = parsedHeight;
     weightKg = parsedWeight;
-    const standingReachParsed = parseStrictNumber(body.standingReachCm, 100, 320);
-    standingReachCm = standingReachParsed ?? Math.round(heightCm * 1.31);
-    currentVerticalIn = parseStrictNumber(body.currentVerticalIn, 4, 55) ?? 0;
+    const rawReach = body.standingReachCm;
+    const hasStandingReach =
+      rawReach !== undefined &&
+      rawReach !== null &&
+      String(rawReach).trim() !== "" &&
+      rawReach !== 0 &&
+      rawReach !== "0";
+    if (hasStandingReach) {
+      const parsedReach = parseStrictNumber(rawReach, 120, 320);
+      if (parsedReach === null) {
+        return { ok: false, error: "Enter standing reach in cm between 120 and 320, or leave blank." };
+      }
+      standingReachCm = parsedReach;
+    } else {
+      standingReachCm = Math.max(120, Math.min(320, Math.round(heightCm * 1.31)));
+    }
+    const rawVert = body.currentVerticalIn;
+    const hasCurrentVert =
+      rawVert !== undefined &&
+      rawVert !== null &&
+      String(rawVert).trim() !== "" &&
+      rawVert !== 0 &&
+      rawVert !== "0";
+    if (hasCurrentVert) {
+      const parsedVert = parseStrictNumber(rawVert, 6, 55);
+      if (parsedVert === null) {
+        return { ok: false, error: "Enter current vertical jump in inches between 6 and 55, or leave blank." };
+      }
+      currentVerticalIn = parsedVert;
+    } else {
+      currentVerticalIn = 0;
+    }
     rimStatus = cleanText(body.rimStatus, 80) || "Below backboard / net";
     takeoffStyle = cleanText(body.takeoffStyle, 50) || "Two-Foot Jumper";
   }
@@ -736,7 +811,7 @@ export function validateInquiryBody(body: Record<string, unknown>):
   }
 
   const email = cleanText(body.email, 120).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+  if (!isValidStrictEmail(email)) {
     return { ok: false, error: "Enter a valid email address." };
   }
 
@@ -791,7 +866,7 @@ export function validateRegisterBody(body: Record<string, unknown>):
   | { ok: true; value: ValidatedRegisterInput }
   | { ok: false; error: string } {
   const email = cleanText(body.email, 120).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+  if (!isValidStrictEmail(email)) {
     return { ok: false, error: "Enter a valid email address for your FA Zone account." };
   }
 

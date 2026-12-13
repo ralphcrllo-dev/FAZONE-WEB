@@ -12,19 +12,22 @@ import {
 import { fetchPaymongoCheckoutSession, getPaymentGatewayConfig } from "./_lib/paymongo.js";
 import {
   checkRateLimit,
+  clearAccountSessionCookie,
   createTicketViewToken,
   validateBookingBody,
-  verifyAccountSessionCookie,
+  verifyAccountSessionClaims,
   verifyBotGuard,
   verifyTicketViewToken,
 } from "./_lib/security.js";
 import {
   createBookingRecord,
+  DatabaseConfigurationError,
   findBookingByNumberOrCheckout,
   isBookingEntitled,
   isPendingBookingExpired,
   markBookingExpiredOrCancelled,
   markBookingPaidFromGateway,
+  verifyAccountSessionAgainstStore,
   type BookingRecord,
 } from "./_lib/store.js";
 
@@ -128,7 +131,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
 
       return sendJson(res, 200, { pass: toBookingPassSummary(booking) });
-    } catch {
+    } catch (err) {
+      if (err instanceof DatabaseConfigurationError) {
+        return sendJson(res, 503, { error: err.message });
+      }
       return sendJson(res, 500, { error: "Could not load booking pass status." });
     }
   }
@@ -171,7 +177,22 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
-    const accountId = verifyAccountSessionCookie(req);
+    const accountClaims = verifyAccountSessionClaims(req);
+    let accountId: string | null = null;
+    if (accountClaims) {
+      const signedInAccount = await verifyAccountSessionAgainstStore(accountClaims.accountId, accountClaims.pwEpoch);
+      if (!signedInAccount) {
+        res.setHeader("Set-Cookie", clearAccountSessionCookie(req));
+        return sendJson(res, 401, { error: "Your account session expired. Sign in again before submitting payment." });
+      }
+      if (signedInAccount.email.trim().toLowerCase() !== validated.value.email.trim().toLowerCase()) {
+        return sendJson(res, 403, {
+          error: `Booking email must match your signed-in FA Zone account (${signedInAccount.email}).`,
+        });
+      }
+      accountId = signedInAccount.id;
+    }
+
     const created = await createBookingRecord(validated.value, "manual", accountId);
     if (!created.ok) {
       return sendJson(res, created.status, { error: created.error });
@@ -181,7 +202,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       booking: toBookingPassSummary(created.booking),
       ticketToken: createTicketViewToken(created.booking.bookingNumber),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DatabaseConfigurationError) {
+      return sendJson(res, 503, { error: err.message });
+    }
     return sendJson(res, 500, { error: "Booking service failed without charging. Try again." });
   }
 }

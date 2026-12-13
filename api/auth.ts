@@ -11,34 +11,39 @@ import {
   checkRateLimit,
   cleanText,
   clearAccountSessionCookie,
-  createAccountSessionCookie,
+  createAccountSessionCookieFromEpoch,
   hashPasswordScrypt,
+  isValidStrictEmail,
   validateRegisterBody,
-  verifyAccountSessionCookie,
+  verifyAccountSessionClaims,
   verifyBotGuard,
 } from "./_lib/security.js";
 import {
   authenticateAthleteAccount,
   createAthleteAccount,
-  getAthleteAccountById,
+  DatabaseConfigurationError,
   requestAccountPasswordReset,
+  verifyAccountSessionAgainstStore,
   verifyAndResetAccountPassword,
 } from "./_lib/store.js";
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method === "GET") {
-    const accountId = verifyAccountSessionCookie(req);
-    if (!accountId) {
+    const claims = verifyAccountSessionClaims(req);
+    if (!claims) {
       return sendJson(res, 200, { authenticated: false, account: null });
     }
     try {
-      const account = await getAthleteAccountById(accountId);
+      const account = await verifyAccountSessionAgainstStore(claims.accountId, claims.pwEpoch);
       if (!account) {
         res.setHeader("Set-Cookie", clearAccountSessionCookie(req));
         return sendJson(res, 200, { authenticated: false, account: null });
       }
       return sendJson(res, 200, { authenticated: true, account });
-    } catch {
+    } catch (err) {
+      if (err instanceof DatabaseConfigurationError) {
+        return sendJson(res, 503, { error: err.message });
+      }
       return sendJson(res, 500, { error: "Could not verify active account session." });
     }
   }
@@ -63,16 +68,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   try {
     if (action === "logout") {
-      res.setHeader("Set-Cookie", clearAccountSessionCookie());
+      res.setHeader("Set-Cookie", clearAccountSessionCookie(req));
       return sendJson(res, 200, { authenticated: false, account: null });
     }
 
     if (action === "me") {
-      const accountId = verifyAccountSessionCookie(req);
-      if (!accountId) {
+      const claims = verifyAccountSessionClaims(req);
+      if (!claims) {
         return sendJson(res, 200, { authenticated: false, account: null });
       }
-      const account = await getAthleteAccountById(accountId);
+      const account = await verifyAccountSessionAgainstStore(claims.accountId, claims.pwEpoch);
       if (!account) {
         res.setHeader("Set-Cookie", clearAccountSessionCookie(req));
         return sendJson(res, 200, { authenticated: false, account: null });
@@ -81,7 +86,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     if (action === "register") {
-      const rl = checkRateLimit("auth-register", ip, 8, 15 * 60 * 1000);
+      const rl = checkRateLimit("auth-register", ip, 16, 15 * 60 * 1000);
       if (!rl.allowed) {
         return sendJson(res, 429, { error: `Too many signup attempts. Try again in ${rl.retryAfterSec}s.` });
       }
@@ -105,7 +110,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         return sendJson(res, created.status, { error: created.error });
       }
 
-      const cookie = createAccountSessionCookie(created.account.id, req);
+      const cookie = createAccountSessionCookieFromEpoch(created.account.id, created.pwEpoch, req);
       if (!cookie) {
         return sendJson(res, 503, { error: "SESSION_SIGNING_SECRET missing in server environment." });
       }
@@ -118,14 +123,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     if (action === "login") {
-      const rl = checkRateLimit("auth-login", ip, 12, 10 * 60 * 1000);
+      const rl = checkRateLimit("auth-login", ip, 15, 10 * 60 * 1000);
       if (!rl.allowed) {
         return sendJson(res, 429, { error: `Too many sign-in attempts. Wait ${rl.retryAfterSec}s.` });
       }
 
       const email = cleanText(body.email, 120).toLowerCase();
       const password = typeof body.password === "string" ? body.password : "";
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || password.length < 1) {
+      if (!isValidStrictEmail(email) || password.length < 1) {
         return sendJson(res, 400, { error: "Enter your account email and password." });
       }
 
@@ -134,7 +139,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         return sendJson(res, authRes.status, { error: authRes.error });
       }
 
-      const cookie = createAccountSessionCookie(authRes.account.id, req);
+      const cookie = createAccountSessionCookieFromEpoch(authRes.account.id, authRes.pwEpoch, req);
       if (!cookie) {
         return sendJson(res, 503, { error: "SESSION_SIGNING_SECRET missing in server environment." });
       }
@@ -158,28 +163,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
 
       const email = cleanText(body.email, 120).toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      if (!isValidStrictEmail(email)) {
         return sendJson(res, 400, { error: "Enter a valid account email address." });
       }
 
       const issued = await requestAccountPasswordReset(email);
-      if (!issued.ok) {
-        if (issued.status === 429) {
-          return sendJson(res, 429, { error: issued.error });
-        }
-        return sendJson(res, 200, {
-          ok: true,
-          message: "If an account matches that email, a 6-digit password reset code was sent.",
-        });
+      if (issued.ok) {
+        await sendAccountResetOtpEmail({
+          fullName: issued.fullName,
+          toEmail: issued.email,
+          otpCode: issued.otpCode,
+          expiresMinutes: issued.expiresMinutes,
+        }).catch(() => {});
       }
 
-      await sendAccountResetOtpEmail({
-        fullName: issued.fullName,
-        toEmail: issued.email,
-        otpCode: issued.otpCode,
-        expiresMinutes: issued.expiresMinutes,
-      }).catch(() => {});
-
+      // Uniform 200 response prevents account/cooldown enumeration
       return sendJson(res, 200, {
         ok: true,
         message: "If an account matches that email, a 6-digit password reset code was sent.",
@@ -195,7 +193,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       const email = cleanText(body.email, 120).toLowerCase();
       const otpCode = cleanText(body.otpCode, 12).replace(/\D/g, "");
       const newPassword = typeof body.newPassword === "string" ? body.newPassword : "";
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || otpCode.length !== 6) {
+      if (!isValidStrictEmail(email) || otpCode.length !== 6) {
         return sendJson(res, 400, { error: "Enter your account email and 6-digit reset code." });
       }
       if (newPassword.length < 8 || newPassword.length > 128) {
@@ -208,7 +206,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         return sendJson(res, resetRes.status, { error: resetRes.error });
       }
 
-      const cookie = createAccountSessionCookie(resetRes.account.id, req);
+      const cookie = createAccountSessionCookieFromEpoch(resetRes.account.id, resetRes.pwEpoch, req);
       if (cookie) {
         res.setHeader("Set-Cookie", cookie);
       }
@@ -221,7 +219,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     return sendJson(res, 400, { error: "Unsupported auth action." });
-  } catch {
+  } catch (err) {
+    if (err instanceof DatabaseConfigurationError) {
+      return sendJson(res, 503, { error: err.message });
+    }
     return sendJson(res, 500, { error: "Account request failed. Try again in a moment." });
   }
 }

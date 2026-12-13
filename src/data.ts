@@ -141,20 +141,20 @@ export const PAY_METHODS: PayMethod[] = [
     steps: [
       "Scan the FA Zone QR Ph code (or send manually to 09087097157 on GCash, Maya, or any bank/e-wallet)",
       "Save a screenshot of your confirmation and copy the Transaction Reference Number",
-      "Enter your reference number here so coaches verify and unlock your FA Zone account lifetime access",
+      "Enter your reference number here so our team verifies and unlocks your FA Zone account lifetime access",
     ],
   },
   {
     id: "gcash",
     name: "GCash App Transfer",
     badge: "0% Extra Fee",
-    hint: "Send via GCash Express Send or QR Ph, then submit your GCash Ref No. for coach verification.",
+    hint: "Send via GCash Express Send or QR Ph, then submit your GCash Ref No. for verification.",
     athleteFeeRate: 0,
     fixedFeePhp: 0,
     steps: [
       "Open GCash and send the exact peso amount using the FA Zone QR or account number",
       "Copy the 13-digit GCash Reference Number from your receipt",
-      "Submit your reference below so our coaches verify and unlock your account",
+      "Submit your reference below so our team verifies and unlocks your account",
     ],
   },
   {
@@ -167,7 +167,7 @@ export const PAY_METHODS: PayMethod[] = [
     steps: [
       "Open Maya and scan the FA Zone QR code",
       "Copy the Maya Transaction Reference ID after sending",
-      "Paste the reference below to unlock full FA Zone App access upon coach confirmation",
+      "Paste the reference below to unlock full FA Zone App access upon verification",
     ],
   },
   {
@@ -180,7 +180,7 @@ export const PAY_METHODS: PayMethod[] = [
     steps: [
       "Use InstaPay or Scan to Pay inside BPI, UnionBank, BDO, or GoTyme",
       "Save your reference number and receipt screenshot",
-      "Submit the reference below so coaches confirm and unlock your training app",
+      "Submit the reference below so our team confirms and unlocks your training app",
     ],
   },
   {
@@ -488,7 +488,7 @@ export function analyzeJumpDeficit(input: DeficitInput): DeficitAnalysisResult {
       headline: "Primary Limiter: Approach-to-Standing Conversion Deficit",
       diagnosis: `Your running approach adds +${approachGapCm} cm (+${approachGapIn} in) above your standing jump (target: +15.2 cm / +6.0 in).`,
       prescription:
-        `Run the ${recommendedTier.toUpperCase()} Track Day 2 penultimate gather progressions with Coach Ralph Carillo's motion demos inside the FA Zone App.`,
+        `Run the ${recommendedTier.toUpperCase()} Track Day 2 penultimate gather progressions with 60fps motion demos inside the FA Zone App.`,
       recommendedProgramId: "jump-foundation",
       recommendedCoachId: "ralph",
       recommendedPainTrackId: "healthy",

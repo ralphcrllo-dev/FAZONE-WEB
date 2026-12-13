@@ -179,20 +179,50 @@ export interface AdminSnapshotResponse {
   inquiries: InquiryRecord[];
 }
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, {
-    credentials: "same-origin",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
-  const body = (await resp.json().catch(() => ({}))) as { error?: string } & T;
-  if (!resp.ok) {
-    throw new Error(body.error || `Request failed (${resp.status}).`);
+export function isValidStrictClientEmail(value: string): boolean {
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed.length < 5 || trimmed.length > 120) return false;
+  if (trimmed.includes("..")) return false;
+  const atIdx = trimmed.indexOf("@");
+  if (atIdx <= 0 || trimmed.indexOf("@", atIdx + 1) >= 0) return false;
+  const tld = trimmed.slice(atIdx + 1).split(".").pop() ?? "";
+  if (!/^[a-z]{2,24}$/.test(tld)) return false;
+  return /^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+    trimmed
+  );
+}
+
+const DEFAULT_API_TIMEOUT_MS = 15_000;
+
+async function apiJson<T>(url: string, init?: RequestInit, timeoutMs = DEFAULT_API_TIMEOUT_MS): Promise<T> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  if (controller && timeoutMs > 0) {
+    timer = setTimeout(() => controller.abort(), timeoutMs);
   }
-  return body;
+  try {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      signal: init?.signal ?? controller?.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+    });
+    const body = (await resp.json().catch(() => ({}))) as { error?: string } & T;
+    if (!resp.ok) {
+      throw new Error(body.error || `Request failed (${resp.status}).`);
+    }
+    return body;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Connection timed out. Check your mobile data or Wi-Fi and try again.");
+    }
+    throw err;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
 
 export async function fetchHealthStatus(): Promise<HealthResponse> {

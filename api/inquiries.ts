@@ -1,7 +1,7 @@
 import { sendInquiryAlertEmail } from "./_lib/email.js";
 import { getClientIp, readJsonBody, sendJson, verifySameOriginRequest, type ApiRequest, type ApiResponse } from "./_lib/http.js";
 import { checkRateLimit, validateInquiryBody, verifyBotGuard } from "./_lib/security.js";
-import { createInquiryRecord } from "./_lib/store.js";
+import { createInquiryRecord, DatabaseConfigurationError } from "./_lib/store.js";
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   if (req.method !== "POST") {
@@ -46,7 +46,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         createdAt: inquiry.createdAt,
       },
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DatabaseConfigurationError) {
+      return sendJson(res, 503, { error: err.message });
+    }
     return sendJson(res, 500, { error: "Could not submit your inquiry right now." });
   }
 }

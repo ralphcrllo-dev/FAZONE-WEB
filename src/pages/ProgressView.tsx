@@ -102,10 +102,10 @@ export default function ProgressView({
       <section className="dcard">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.85rem" }}>
           <div>
-            <span className="eyebrow" style={{ margin: 0 }}>Compare Matching Tests Only</span>
-            <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.25rem", fontWeight: 800 }}>
+            <h2 style={{ margin: 0, fontSize: "1.25rem", fontWeight: 800 }}>
               {PROTOCOL_LABELS[selectedProtocol].label}
             </h2>
+            <span className="muted" style={{ fontSize: "0.82rem" }}>Compare matching tests only</span>
           </div>
 
           <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={onOpenMeasure}>
@@ -113,12 +113,14 @@ export default function ProgressView({
           </button>
         </div>
 
-        <div className="week-tabs" style={{ marginBottom: "1rem" }}>
+        <div className="tablist-row" role="tablist" aria-label="Jump protocol comparison">
           {VALID_JUMP_PROTOCOLS.map((prot) => (
             <button
               key={prot}
               type="button"
-              className={`mini-pill ${selectedProtocol === prot ? "is-active" : ""}`}
+              role="tab"
+              aria-selected={selectedProtocol === prot}
+              className="underline-tab"
               onClick={() => setSelectedProtocol(prot)}
             >
               {PROTOCOL_LABELS[prot].shortLabel}

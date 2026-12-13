@@ -15,22 +15,25 @@ import {
   clearPortalSessionCookie,
   createPortalSessionCookie,
   isValidPhMobile,
+  isValidStrictEmail,
   parseStrictInt,
   parseStrictNumber,
   pickCoachId,
   pickPainTrackId,
-  verifyAccountSessionCookie,
+  verifyAccountSessionClaims,
   verifyBotGuard,
   verifyPortalSessionCookie,
 } from "./_lib/security.js";
 import {
   addJumpLogForBooking,
   addVerifiedAthleteVideo,
+  DatabaseConfigurationError,
   getAccountAppData,
   getPortalDataByBookingNumber,
   requestBookingPortalOtp,
   syncAccountOfflineState,
   updateAthleteDrillOrPain,
+  verifyAccountSessionAgainstStore,
   verifyBookingPortalOtp,
   verifyBookingStrictCredentials,
 } from "./_lib/store.js";
@@ -76,7 +79,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return sendJson(res, 200, { ok: true, authMode });
     }
 
-    const sessionAccountId = verifyAccountSessionCookie(req);
+    const accountClaims = verifyAccountSessionClaims(req);
+    const verifiedAccount = accountClaims
+      ? await verifyAccountSessionAgainstStore(accountClaims.accountId, accountClaims.pwEpoch)
+      : null;
+    if (accountClaims && !verifiedAccount) {
+      res.setHeader("Set-Cookie", clearAccountSessionCookie(req));
+      if (action === "get_app_state" || action === "sync_offline_state" || action === "session") {
+        return sendJson(res, 401, {
+          authenticated: false,
+          portalEntitled: false,
+          error: "Your session expired after a password update. Sign in again.",
+        });
+      }
+    }
+    const sessionAccountId = verifiedAccount?.id ?? null;
 
     if (action === "get_app_state" || (action === "session" && sessionAccountId)) {
       if (!sessionAccountId) {
@@ -156,7 +173,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       }
       const bookingNumber = cleanText(body.bookingNumber, 32).toUpperCase();
       const email = cleanText(body.email, 120).toLowerCase();
-      if (!BOOKING_CODE_REGEX.test(bookingNumber) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (!BOOKING_CODE_REGEX.test(bookingNumber) || !isValidStrictEmail(email)) {
         return sendJson(res, 400, {
           error: "Enter a valid FAZ ticket code and the email address used at checkout.",
         });
@@ -211,7 +228,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       const bookingNumber = cleanText(body.bookingNumber, 32).toUpperCase();
       const email = cleanText(body.email, 120).toLowerCase();
       const otpCode = cleanText(body.otpCode, 12).replace(/\D/g, "");
-      if (!BOOKING_CODE_REGEX.test(bookingNumber) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || otpCode.length !== 6) {
+      if (!BOOKING_CODE_REGEX.test(bookingNumber) || !isValidStrictEmail(email) || otpCode.length !== 6) {
         return sendJson(res, 400, { error: "Enter your ticket code, registered email, and 6-digit code." });
       }
       const verified = await verifyBookingPortalOtp(bookingNumber, email, otpCode);
@@ -245,7 +262,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       const fullPhone = cleanText(body.fullPhone ?? body.contactVerify, 32);
       if (
         !BOOKING_CODE_REGEX.test(bookingNumber) ||
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+        !isValidStrictEmail(email) ||
         !isValidPhMobile(fullPhone)
       ) {
         return sendJson(res, 400, {
@@ -346,7 +363,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     return sendJson(res, 400, { error: "Unsupported portal action." });
-  } catch {
+  } catch (err) {
+    if (err instanceof DatabaseConfigurationError) {
+      return sendJson(res, 503, { error: err.message });
+    }
     return sendJson(res, 500, { error: "Portal request failed. Try again in a moment." });
   }
 }

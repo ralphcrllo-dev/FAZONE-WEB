@@ -51,8 +51,7 @@ export default function JointReadinessPicker({
     <div className={`joint-picker ${compact ? "is-compact" : ""}`}>
       <div className="joint-picker__header">
         <div>
-          <span className="joint-picker__kicker">Anatomical Joint Readiness</span>
-          <strong className="joint-picker__headline">Tap a zone to report stiffness or pain</strong>
+          <strong className="joint-picker__headline">Tap a joint to report stiffness or pain</strong>
         </div>
         <div className="joint-picker__toggle" role="tablist" aria-label="Anatomical side toggle">
           <button
