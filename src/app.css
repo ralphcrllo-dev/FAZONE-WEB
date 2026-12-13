@@ -3289,21 +3289,6 @@ dialog.fa-dialog::backdrop {
   width: 100%;
 }
 
-.ja-hud-row--3 {
-  display: grid;
-  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr) minmax(0, 1fr);
-  gap: 0.3rem;
-}
-
-.ja-hud-row--3 .ja-hud-tile {
-  padding: 0.36rem 0.42rem;
-}
-
-.ja-hud-row--3 .ja-hud-tile span {
-  font-size: 0.52rem;
-  letter-spacing: 0.015em;
-}
-
 .ja-hud-tile {
   padding: 0.38rem 0.55rem;
   border-radius: 0.65rem;
@@ -3328,6 +3313,27 @@ dialog.fa-dialog::backdrop {
   font-family: var(--fa-mono);
   font-size: 0.88rem;
   color: var(--fa-white);
+}
+
+.ja-hud-row--3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.28rem;
+}
+
+.ja-hud-row--3 .ja-hud-tile {
+  padding: 0.34rem 0.38rem;
+}
+
+.ja-hud-row--3 .ja-hud-tile span {
+  font-size: 0.52rem;
+  letter-spacing: 0.01em;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.ja-hud-row--3 .ja-hud-tile strong {
+  font-size: 0.84rem;
 }
 
 .ja-inline-scrub {
