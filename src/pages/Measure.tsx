@@ -72,12 +72,10 @@ export default function Measure({
   );
   const effectiveMeasurements = measurements ?? guestMeasurements;
 
-  // Video & Interactive Timeline State
+  // Video & Automatic Telemetry State
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [sourceLabel, setSourceLabel] = useState<string>("Interactive Demo Attempt");
-  const [durationSec, setDurationSec] = useState<number>(1.8);
-  const [currentSec, setCurrentSec] = useState<number>(0.42);
   const [contactStartSec, setContactStartSec] = useState<number | null>(null);
   const [takeoffSec, setTakeoffSec] = useState<number>(0.42);
   const [landingSec, setLandingSec] = useState<number>(1.095);
@@ -100,6 +98,7 @@ export default function Measure({
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
+  const autoAnalyzedUrlRef = useRef<string | null>(null);
 
   const protocol: JumpProtocol = testKind === "rsi" ? "drop_rsi" : verticalVariant;
 
@@ -138,25 +137,23 @@ export default function Measure({
       URL.revokeObjectURL(videoUrl);
       setVideoUrl(null);
     }
+    autoAnalyzedUrlRef.current = null;
     setRecordedBlobId(null);
     setIsPlaying(false);
-    setDurationSec(1.8);
     setSaveFeedback(null);
     setCardUrl(null);
     if (kind === "rsi") {
       setContactStartSec(0.3);
       setTakeoffSec(0.496);
       setLandingSec(1.079);
-      setCurrentSec(0.496);
       setSourceLabel(`Calibrated Depth Jump · ${targetBoxCm} cm box`);
-      setDetectMsg("Sample loaded (196 ms GCT, 583 ms flight). Film live, upload slow-mo video, or adjust markers below.");
+      setDetectMsg(null);
     } else {
       setContactStartSec(null);
       setTakeoffSec(0.42);
       setLandingSec(1.095);
-      setCurrentSec(0.758);
       setSourceLabel(`Calibrated ${PROTOCOL_LABELS[verticalVariant].shortLabel}`);
-      setDetectMsg("Sample loaded (675 ms flight, 55.9 cm). Film live, upload video, or step frames below.");
+      setDetectMsg(null);
     }
   };
 
@@ -174,11 +171,12 @@ export default function Measure({
     if (!file) return;
     stopCamera();
     if (videoUrl) URL.revokeObjectURL(videoUrl);
+    autoAnalyzedUrlRef.current = null;
     const nextUrl = URL.createObjectURL(file);
     setVideoUrl(nextUrl);
     setIsPlaying(false);
     setSourceLabel(file.name);
-    setDetectMsg("Clip ready on device. Scrub frames or run Auto-Detect to pinpoint takeoff and landing.");
+    setDetectMsg("Analyzing clip...");
     setSaveFeedback(null);
     setCardUrl(null);
 
@@ -243,6 +241,7 @@ export default function Measure({
     rec.onstop = async () => {
       const blob = new Blob(chunksRef.current, { type: mimeType });
       if (videoUrl) URL.revokeObjectURL(videoUrl);
+      autoAnalyzedUrlRef.current = null;
       const nextUrl = URL.createObjectURL(blob);
       setVideoUrl(nextUrl);
       setSourceLabel(`Camera Capture · ${fps}fps`);
@@ -261,28 +260,11 @@ export default function Measure({
         }).catch(() => {});
         setRecordedBlobId(clipId);
       }
-      setDetectMsg("Recording saved locally on device. Scrub frame-by-frame or run Auto-Detect.");
+      setDetectMsg("Analyzing jump clip...");
     };
     recorderRef.current = rec;
     rec.start();
     setIsRecording(true);
-  };
-
-  const seekTo = (sec: number) => {
-    const clean = Math.max(0, Math.min(durationSec, sec));
-    setCurrentSec(clean);
-    if (videoRef.current) {
-      videoRef.current.currentTime = clean;
-    }
-  };
-
-  const stepFrame = (deltaFrames: number) => {
-    if (videoRef.current && !videoRef.current.paused) {
-      videoRef.current.pause();
-      setIsPlaying(false);
-    }
-    const step = deltaFrames / Math.max(15, fps);
-    seekTo(currentSec + step);
   };
 
   const togglePlayback = () => {
@@ -300,12 +282,12 @@ export default function Measure({
   const runMotionAutoDetect = async () => {
     if (!videoRef.current || !videoUrl || detecting) return;
     setDetecting(true);
-    setDetectMsg("Scanning high-speed luminance deltas across frames...");
+    setDetectMsg("Analyzing clip...");
     try {
       const vid = videoRef.current;
       vid.pause();
       setIsPlaying(false);
-      const totalDur = Number.isFinite(vid.duration) && vid.duration > 0.2 ? vid.duration : durationSec;
+      const totalDur = Number.isFinite(vid.duration) && vid.duration > 0.2 ? vid.duration : 1.8;
       const canvas = document.createElement("canvas");
       canvas.width = 64;
       canvas.height = 64;
@@ -344,13 +326,13 @@ export default function Measure({
         setContactStartSec(markers.contactCandidateSec);
         setTakeoffSec(markers.takeoffCandidateSec);
         setLandingSec(markers.landingCandidateSec);
-        seekTo(markers.takeoffCandidateSec);
-        setDetectMsg("Auto-detected contact, takeoff, and landing frames. Adjust +-1f if needed.");
+        vid.currentTime = markers.takeoffCandidateSec;
+        setDetectMsg("Auto-detected");
       } else {
-        setDetectMsg("Could not isolate a clean quiet apex. Set markers manually with -1f / +1f.");
+        setDetectMsg("Low motion contrast");
       }
     } catch {
-      setDetectMsg("Auto-Detect skipped. Scrub frames manually with -1f / +1f buttons.");
+      setDetectMsg("Clip ready");
     } finally {
       setDetecting(false);
     }
@@ -498,26 +480,8 @@ export default function Measure({
     rsiToday.length > 0 ? Math.max(...rsiToday.map((m) => m.rsi ?? 0)) : null;
 
   const flightMs = Math.round(metrics.flightTimeSec * 1000);
-  const currentFrame = Math.max(0, Math.round(currentSec * fps));
   const boxDisplay = (cm: number) =>
     activeUnit === "in" ? `${Math.round(cm / 2.54)} in` : `${cm} cm`;
-
-  // Position helpers on timeline (0..100%)
-  const pctAt = (t: number) => `${Math.max(0, Math.min(100, (t / Math.max(0.2, durationSec)) * 100)).toFixed(1)}%`;
-
-  // Demo visual phase helper when no <video> blob is active
-  const demoPhaseLabel = (() => {
-    if (testKind === "rsi" && contactStartSec !== null && currentSec < takeoffSec && currentSec >= contactStartSec) {
-      return "Ground Contact Phase";
-    }
-    if (currentSec >= takeoffSec && currentSec <= landingSec) {
-      return "Flight Phase (Airborne)";
-    }
-    if (currentSec > landingSec) {
-      return "Landing Absorption";
-    }
-    return testKind === "rsi" ? "Box Drop Approach" : "Countermovement Setup";
-  })();
 
   return (
     <div className={embedded ? "app-section" : "page"} style={embedded ? undefined : { maxWidth: "56rem" }}>
@@ -538,7 +502,7 @@ export default function Measure({
           <div>
             <h1 className="ja-title">Jump Analyzer</h1>
             <p className="muted" style={{ margin: "0.15rem 0 0", fontSize: "0.84rem" }}>
-              Pick a test and mark takeoff &amp; landing to the exact frame.
+              Pick a test and capture or upload a portrait clip to measure jump height and RSI.
             </p>
           </div>
 
@@ -827,23 +791,12 @@ export default function Measure({
                     playsInline
                     muted
                     onEnded={() => setIsPlaying(false)}
-                    onLoadedMetadata={(e) => {
-                      const vid = e.currentTarget;
-                      const d = vid.duration;
-                      if (Number.isFinite(d) && d > 0) {
-                        setDurationSec(d);
-                      } else if (d === Infinity) {
-                        vid.currentTime = 1e7;
-                        vid.ontimeupdate = () => {
-                          vid.ontimeupdate = null;
-                          if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                            setDurationSec(vid.duration);
-                          }
-                          vid.currentTime = 0;
-                        };
+                    onLoadedData={() => {
+                      if (autoAnalyzedUrlRef.current !== videoUrl) {
+                        autoAnalyzedUrlRef.current = videoUrl;
+                        void runMotionAutoDetect();
                       }
                     }}
-                    onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
                     className="ja-video"
                   />
                 ) : (
@@ -859,11 +812,18 @@ export default function Measure({
                 {!cameraActive && (
                   <div className="ja-stage-top-meta">
                     <span className="ja-demo-pill">{sourceLabel}</span>
-                    {!videoUrl && <span className="ja-demo-phase">{demoPhaseLabel}</span>}
+                    {videoUrl && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                        {detectMsg && <span className="ja-demo-phase">{detectMsg}</span>}
+                        <button type="button" className="ja-stage-play-btn" onClick={togglePlayback}>
+                          {isPlaying ? "Pause" : "Play"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Floating HUD + Compact Frame Scrubbing Dock Integrated Inside Portrait Frame */}
+                {/* Floating Telemetry HUD Pinned Cleanly Over Full 9:16 Portrait Stage */}
                 {!cameraActive && (
                   <div className="ja-hud-overlay" aria-live="polite">
                     {testKind === "vertical" ? (
@@ -919,104 +879,6 @@ export default function Measure({
                         </div>
                       </div>
                     )}
-
-                    {/* Slim In-Frame Scrub & Marker Controls */}
-                    <div className="ja-inline-scrub">
-                      <div className="ja-timeline-wrap">
-                        <div className="ja-marker-track" aria-hidden="true">
-                          {testKind === "rsi" && contactStartSec !== null && (
-                            <span
-                              className="ja-marker-pin ja-marker-pin--touch"
-                              style={{ left: pctAt(contactStartSec) }}
-                            />
-                          )}
-                          <span
-                            className="ja-marker-pin ja-marker-pin--takeoff"
-                            style={{ left: pctAt(takeoffSec) }}
-                          />
-                          <span
-                            className="ja-marker-pin ja-marker-pin--landing"
-                            style={{ left: pctAt(landingSec) }}
-                          />
-                        </div>
-                        <input
-                          type="range"
-                          aria-label="Frame timeline scrubber"
-                          min={0}
-                          max={durationSec}
-                          step={1 / Math.max(30, fps)}
-                          value={currentSec}
-                          onChange={(e) => seekTo(Number(e.target.value))}
-                          style={{ width: "100%", accentColor: testKind === "rsi" ? "#22c55e" : "#f97316" }}
-                        />
-                      </div>
-
-                      <div className="ja-inline-scrub__row">
-                        <span className="ja-frame-readout">
-                          f{currentFrame} · {currentSec.toFixed(3)}s
-                        </span>
-                        <div className="ja-step-btns">
-                          <button type="button" className="ja-micro-pill" onClick={() => stepFrame(-1)}>
-                            -1f
-                          </button>
-                          {videoUrl && (
-                            <button type="button" className="ja-micro-pill is-active" onClick={togglePlayback}>
-                              {isPlaying ? "Pause" : "Play"}
-                            </button>
-                          )}
-                          <button type="button" className="ja-micro-pill" onClick={() => stepFrame(1)}>
-                            +1f
-                          </button>
-                          {videoUrl && (
-                            <button
-                              type="button"
-                              className="ja-micro-pill is-active"
-                              disabled={detecting}
-                              onClick={runMotionAutoDetect}
-                            >
-                              {detecting ? "..." : "Auto"}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="ja-inline-markers">
-                        {testKind === "rsi" && (
-                          <button
-                            type="button"
-                            className="ja-mark-chip is-touch"
-                            onClick={() => setContactStartSec(Math.round(currentSec * 1000) / 1000)}
-                          >
-                            <span>Contact</span>
-                            <strong>{contactStartSec !== null ? `${contactStartSec.toFixed(3)}s` : "--"}</strong>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="ja-mark-chip is-takeoff"
-                          onClick={() => setTakeoffSec(Math.round(currentSec * 1000) / 1000)}
-                        >
-                          <span>{testKind === "rsi" ? "Rebound" : "Takeoff"}</span>
-                          <strong>{takeoffSec.toFixed(3)}s</strong>
-                        </button>
-                        <button
-                          type="button"
-                          className="ja-mark-chip is-landing"
-                          onClick={() => setLandingSec(Math.round(currentSec * 1000) / 1000)}
-                        >
-                          <span>Landing</span>
-                          <strong>{landingSec.toFixed(3)}s</strong>
-                        </button>
-                      </div>
-
-                      {!hasValidMarkers && (
-                        <p className="field-error" style={{ margin: "0.2rem 0 0", fontSize: "0.74rem" }}>
-                          {testKind === "rsi"
-                            ? "Keep chronological order: Contact < Rebound < Landing."
-                            : "Landing timestamp must come after Takeoff."}
-                        </p>
-                      )}
-                    </div>
                   </div>
                 )}
               </div>
