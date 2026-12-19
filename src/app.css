@@ -3738,12 +3738,22 @@ dialog.fa-dialog::backdrop {
 }
 
 .mlab-insight-card__value {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  flex-wrap: wrap;
   font-family: var(--fa-mono);
   font-size: clamp(1.7rem, 4vw, 2.2rem);
   font-weight: 800;
   line-height: 1.05;
   color: var(--fa-white);
   font-variant-numeric: tabular-nums;
+}
+
+.mlab-insight-card__value span {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--fa-text-secondary);
 }
 
 .mlab-insight-card__meta {

@@ -754,7 +754,7 @@ export default function TrainingStackCalendar({
                 .slice(0, 3)
                 .map(
                   (c) =>
-                    `"${c.entry.title}" (${c.offsetDays === 0 ? "same day" : "D-1"} before ${c.gameDayDate})`
+                    `"${c.entry.title}" (${c.offsetDays === 0 ? `same day as ${c.gameDayDate}` : `D-1 before ${c.gameDayDate}`})`
                 )
                 .join(", ")}
               {visibleConflicts.length > 3 ? ` +${visibleConflicts.length - 3} more` : ""}.
