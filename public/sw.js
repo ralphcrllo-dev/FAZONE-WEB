@@ -1,4 +1,4 @@
-const CACHE_VERSION = "fazone-app-v1";
+const CACHE_VERSION = "fazone-app-v2";
 const PRECACHE_URLS = [
   "/",
   "/index.html",
@@ -11,9 +11,8 @@ const PRECACHE_URLS = [
   "/assets/fa-zone-mark.png",
   "/assets/fa-zone-logo.jpg",
   "/assets/photos/basketball-action.jpg",
-  "/assets/photos/coach-flight-albiso.jpg",
-  "/assets/photos/coach-ralph-carillo.jpg",
-  "/assets/photos/coach-chen-mendoza.jpg",
+  "/assets/photos/basketball-training.jpg",
+  "/assets/photos/volleyball-jump.jpg",
   "/assets/photos/court.jpg",
   "/assets/photos/jump-analyzer-court.jpg",
 ];

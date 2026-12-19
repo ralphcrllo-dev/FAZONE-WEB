@@ -4,6 +4,11 @@ import {
   type FramingAssessment,
   type FramingPreviewPreset,
 } from "../cv/framingGuide";
+import {
+  LiveAudioCoach,
+  LiveLiftTracker,
+  type LiveLiftSnapshot,
+} from "../cv/liveMetricEngine";
 import { analyzeVideoForLiftVbt, type LiftOverlayFrame } from "../cv/visionEngine";
 import { kgToLb, lbToKg } from "../data/jumpPhysics";
 import {
@@ -21,6 +26,7 @@ import {
 } from "../db/fazoneDb";
 import { CameraFramingGuide, FramingStatusBadge } from "./CameraFramingGuide";
 import { Icon } from "./Icons";
+import LiveMetricArHud from "./LiveMetricArHud";
 
 const GUEST_LIFTS_KEY = "fazone_measure_guest_lifts_v1";
 const EXERCISE_KEYS: readonly LiftExerciseKey[] = [
@@ -238,6 +244,13 @@ export default function LiftVbtLab({
   const [saving, setSaving] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
+  // Live Metric + HomeCourt AR state
+  const [liveSimActive, setLiveSimActive] = useState<boolean>(false);
+  const [liveLiftSnap, setLiveLiftSnap] = useState<LiveLiftSnapshot | null>(null);
+  const [audioOn, setAudioOn] = useState<boolean>(true);
+  const [voiceOn, setVoiceOn] = useState<boolean>(false);
+  const [liveSessionSec, setLiveSessionSec] = useState<number>(0);
+
   const liftPreviewAssessment = useMemo(
     () => (framingPreview ? buildFramingPreviewScenario("lift", framingPreview) : null),
     [framingPreview]
@@ -251,6 +264,112 @@ export default function LiftVbtLab({
   const chunksRef = useRef<BlobPart[]>([]);
   const demoProgressRef = useRef<number>(0);
   const lastFrameRef = useRef<number>(0);
+  const liveLiftOffscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const liveLiftTrackerRef = useRef<LiveLiftTracker | null>(null);
+  const audioCoachRef = useRef<LiveAudioCoach>(new LiveAudioCoach(true, false));
+
+  useEffect(() => {
+    audioCoachRef.current.audioEnabled = audioOn;
+    audioCoachRef.current.voiceEnabled = voiceOn;
+  }, [audioOn, voiceOn]);
+
+  const ensureLiftTracker = () => {
+    if (!liveLiftTrackerRef.current) {
+      liveLiftTrackerRef.current = new LiveLiftTracker({
+        exerciseKey,
+        loadKg,
+        plateDiameterMm: plateMm,
+        stopLossPct,
+      });
+    } else {
+      liveLiftTrackerRef.current.updateOptions({
+        exerciseKey,
+        loadKg,
+        plateDiameterMm: plateMm,
+        stopLossPct,
+      });
+    }
+    return liveLiftTrackerRef.current;
+  };
+
+  useEffect(() => {
+    if (!cameraActive && !liveSimActive) {
+      setLiveSessionSec(0);
+      return;
+    }
+    const startAt = Date.now();
+    const id = window.setInterval(() => {
+      setLiveSessionSec(Math.floor((Date.now() - startAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [cameraActive, liveSimActive]);
+
+  // Real-time ~25fps plate tracking + live velocity feedback during active camera capture
+  useEffect(() => {
+    if (!cameraActive) return;
+    const tracker = ensureLiftTracker();
+    tracker.reset();
+    setLiveLiftSnap(tracker.getSnapshot());
+    if (!liveLiftOffscreenRef.current) {
+      liveLiftOffscreenRef.current = document.createElement("canvas");
+    }
+    const startMs = performance.now();
+    const timer = window.setInterval(() => {
+      const vid = liveVideoRef.current;
+      if (!vid || vid.readyState < 2 || vid.videoWidth <= 0 || vid.videoHeight <= 0) return;
+      const scale = Math.min(1, 180 / Math.max(vid.videoWidth, vid.videoHeight));
+      const sw = Math.max(32, Math.round(vid.videoWidth * scale));
+      const sh = Math.max(32, Math.round(vid.videoHeight * scale));
+      const off = liveLiftOffscreenRef.current!;
+      if (off.width !== sw || off.height !== sh) {
+        off.width = sw;
+        off.height = sh;
+      }
+      const offCtx = off.getContext("2d", { willReadFrequently: true });
+      if (!offCtx) return;
+      offCtx.drawImage(vid, 0, 0, sw, sh);
+      const { snapshot, event } = tracker.processFrame(offCtx, sw, sh, (performance.now() - startMs) / 1000);
+      setLiveLiftSnap(snapshot);
+      const coach = audioCoachRef.current;
+      if (event === "locked") {
+        coach.playLockCue();
+      } else if (event === "zone_hit" && snapshot.lastRep) {
+        coach.playTargetHitCue(false);
+        coach.speak(`${snapshot.lastRep.meanVelMs.toFixed(2)}`);
+      } else if (event === "rep" && snapshot.lastRep) {
+        coach.playLockCue();
+        coach.speak(`${snapshot.lastRep.meanVelMs.toFixed(2)}`);
+      } else if (event === "stop_loss" && snapshot.lastRep) {
+        coach.playZoneWarnCue();
+        coach.speak(`Stop set. ${Math.round(snapshot.lastRep.velocityLossPct)} percent drop.`);
+      }
+    }, 40);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraActive, exerciseKey, loadKg, plateMm, stopLossPct]);
+
+  const handleSimLiveLiftRep = () => {
+    setFramingPreview(null);
+    const tracker = ensureLiftTracker();
+    if (!liveSimActive) {
+      tracker.reset();
+      setLiveSimActive(true);
+    }
+    const { snapshot, event } = tracker.simulateRep();
+    setLiveLiftSnap(snapshot);
+    const coach = audioCoachRef.current;
+    if (event === "stop_loss" && snapshot.lastRep) {
+      coach.playZoneWarnCue();
+      coach.speak(`Stop set. ${Math.round(snapshot.lastRep.velocityLossPct)} percent drop.`);
+    } else if (event === "zone_hit" && snapshot.lastRep) {
+      coach.playTargetHitCue(false);
+      coach.speak(`${snapshot.lastRep.meanVelMs.toFixed(2)}`);
+    } else if (snapshot.lastRep) {
+      coach.playLockCue();
+      coach.speak(`${snapshot.lastRep.meanVelMs.toFixed(2)}`);
+    }
+    setSourceLabel(`Live AR Sim · ${snapshot.repCount} ${snapshot.repCount === 1 ? "Rep" : "Reps"}`);
+  };
 
   // Calibrated 5-rep demo scaled to selected plateMm
   const demoData = useMemo(() => {
@@ -649,6 +768,9 @@ export default function LiftVbtLab({
     setVideoFrames([]);
     setClipFraming(null);
     setFramingPreview(null);
+    setLiveSimActive(false);
+    setLiveLiftSnap(null);
+    liveLiftTrackerRef.current?.reset();
     setSourceMode("demo");
     setFallbackNote(null);
     setSaveFeedback(null);
@@ -830,6 +952,28 @@ export default function LiftVbtLab({
           <input type="file" accept="video/*" onChange={handleUploadFile} style={{ display: "none" }} />
         </label>
 
+        <button
+          type="button"
+          className={`mini-pill ${liveSimActive ? "is-active" : ""}`}
+          onClick={handleSimLiveLiftRep}
+        >
+          <Icon name="zap" size={14} /> {liveSimActive ? "Next Sim Rep" : "Sim Live Rep"}
+        </button>
+
+        {liveSimActive && (
+          <button
+            type="button"
+            className="mini-pill"
+            onClick={() => {
+              setLiveSimActive(false);
+              setLiveLiftSnap(null);
+              liveLiftTrackerRef.current?.reset();
+            }}
+          >
+            Exit Sim
+          </button>
+        )}
+
         <button type="button" className="mini-pill" onClick={loadDemo}>
           Calibrated 5-Rep Demo
         </button>
@@ -867,8 +1011,40 @@ export default function LiftVbtLab({
               <CameraFramingGuide
                 mode="lift"
                 videoRef={liveVideoRef}
-                active={cameraActive}
+                active={cameraActive && (!liveFraming?.ready || liveLiftSnap?.phase === "searching")}
                 onAssessmentChange={setLiveFraming}
+              />
+              <LiveMetricArHud
+                suite="lift"
+                active={cameraActive}
+                sessionElapsedSec={liveSessionSec}
+                statusLabel={
+                  liveLiftSnap?.stopTriggered
+                    ? `STOP -${Math.round(liveLiftSnap.velocityLossPct)}%`
+                    : liveLiftSnap?.phase === "concentric"
+                      ? "DRIVE"
+                      : liveLiftSnap?.phase === "locked"
+                        ? "LOCKED"
+                        : "SEARCHING"
+                }
+                statusTone={
+                  liveLiftSnap?.stopTriggered
+                    ? "warn"
+                    : liveLiftSnap?.phase === "locked" || liveLiftSnap?.phase === "concentric"
+                      ? "active"
+                      : "idle"
+                }
+                counterLabel="REPS"
+                counterValue={String(liveLiftSnap?.repCount ?? 0).padStart(2, "0")}
+                streakCount={liveLiftSnap?.streakCount ?? 0}
+                streakLabel="IN ZONE"
+                flash={liveLiftSnap?.flash ?? null}
+                audioEnabled={audioOn}
+                voiceEnabled={voiceOn}
+                onToggleAudio={() => setAudioOn((v) => !v)}
+                onToggleVoice={() => setVoiceOn((v) => !v)}
+                liftSnapshot={liveLiftSnap}
+                stopLossPct={stopLossPct}
               />
               <div className="ja-camera-controls">
                 <button
@@ -913,22 +1089,49 @@ export default function LiftVbtLab({
                 />
               )}
 
-              <div className="ja-stage-top-meta">
-                <span className="ja-demo-pill">{sourceLabel}</span>
-                <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className={`mlab-detector-pill ${detectorLabel !== "Offline CV" ? "is-cloud" : ""}`}
-                    onClick={onOpenCvDrawer}
-                    style={{ pointerEvents: "auto", cursor: onOpenCvDrawer ? "pointer" : "default" }}
-                  >
-                    {detectorLabel}
-                  </button>
-                  <button type="button" className="ja-stage-play-btn" onClick={togglePlayback}>
-                    {isPlaying ? "Pause" : "Play"}
-                  </button>
+              {liveSimActive && liveLiftSnap && (
+                <LiveMetricArHud
+                  suite="lift"
+                  active={liveSimActive}
+                  sessionElapsedSec={liveSessionSec}
+                  statusLabel={
+                    liveLiftSnap.stopTriggered
+                      ? `STOP -${Math.round(liveLiftSnap.velocityLossPct)}%`
+                      : "LIVE VBT SIM"
+                  }
+                  statusTone={liveLiftSnap.stopTriggered ? "warn" : "active"}
+                  counterLabel="REPS"
+                  counterValue={String(liveLiftSnap.repCount).padStart(2, "0")}
+                  streakCount={liveLiftSnap.streakCount}
+                  streakLabel="IN ZONE"
+                  flash={liveLiftSnap.flash}
+                  audioEnabled={audioOn}
+                  voiceEnabled={voiceOn}
+                  onToggleAudio={() => setAudioOn((v) => !v)}
+                  onToggleVoice={() => setVoiceOn((v) => !v)}
+                  liftSnapshot={liveLiftSnap}
+                  stopLossPct={stopLossPct}
+                />
+              )}
+
+              {!liveSimActive && (
+                <div className="ja-stage-top-meta">
+                  <span className="ja-demo-pill">{sourceLabel}</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className={`mlab-detector-pill ${detectorLabel !== "Offline CV" ? "is-cloud" : ""}`}
+                      onClick={onOpenCvDrawer}
+                      style={{ pointerEvents: "auto", cursor: onOpenCvDrawer ? "pointer" : "default" }}
+                    >
+                      {detectorLabel}
+                    </button>
+                    <button type="button" className="ja-stage-play-btn" onClick={togglePlayback}>
+                      {isPlaying ? "Pause" : "Play"}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div className="ja-hud-overlay" aria-live="polite">
                 <div className="vbt-legend">

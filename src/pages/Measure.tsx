@@ -4,6 +4,7 @@ import { Icon } from "../components/Icons";
 import { CameraFramingGuide, FramingStatusBadge } from "../components/CameraFramingGuide";
 import JumpResultsView from "../components/JumpResultsView";
 import LiftVbtLab from "../components/LiftVbtLab";
+import LiveMetricArHud from "../components/LiveMetricArHud";
 import SprintTimingLab from "../components/SprintTimingLab";
 import VisionModelDrawer from "../components/VisionModelDrawer";
 import {
@@ -11,6 +12,11 @@ import {
   type FramingAssessment,
   type FramingPreviewPreset,
 } from "../cv/framingGuide";
+import {
+  LiveAudioCoach,
+  LiveJumpTracker,
+  type LiveJumpSnapshot,
+} from "../cv/liveMetricEngine";
 import { getRoboflowConfig, type RoboflowConfig } from "../cv/roboflowAdapter";
 import { analyzeVideoForJumpCv, type JumpOverlayFrame } from "../cv/visionEngine";
 import { computeJumpMetrics, detectMotionSpikesFromSeries } from "../data/jumpPhysics";
@@ -184,6 +190,13 @@ export default function Measure({
   const [clipFraming, setClipFraming] = useState<FramingAssessment | null>(null);
   const [framingPreview, setFramingPreview] = useState<FramingPreviewPreset | null>(null);
 
+  // Live Metric + HomeCourt AR state
+  const [liveSimActive, setLiveSimActive] = useState(false);
+  const [liveJumpSnap, setLiveJumpSnap] = useState<LiveJumpSnapshot | null>(null);
+  const [audioOn, setAudioOn] = useState(true);
+  const [voiceOn, setVoiceOn] = useState(false);
+  const [liveSessionSec, setLiveSessionSec] = useState(0);
+
   // Detection / Feedback / Share PNG
   const [detecting, setDetecting] = useState(false);
   const [detectMsg, setDetectMsg] = useState<string | null>(null);
@@ -198,11 +211,175 @@ export default function Measure({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const autoAnalyzedUrlRef = useRef<string | null>(null);
+  const liveJumpOffscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const liveJumpTrackerRef = useRef<LiveJumpTracker | null>(null);
+  const audioCoachRef = useRef<LiveAudioCoach>(new LiveAudioCoach(true, false));
+
+  useEffect(() => {
+    audioCoachRef.current.audioEnabled = audioOn;
+    audioCoachRef.current.voiceEnabled = voiceOn;
+  }, [audioOn, voiceOn]);
 
   const isRsiMode = testKind === "rsi" || subProtocol === "drop_rsi" || subProtocol === "repeat_rsi_10_5";
   const protocol: JumpProtocol = isRsiMode ? "drop_rsi" : subProtocol === "cmj" ? verticalVariant : "cmj";
   const side: JumpSide = sideFromSubProtocol(subProtocol);
   const detectorPillLabel = detectorBadgeFromConfig(rfConfig);
+
+  const priorBestJumpCm = useMemo(() => {
+    const verts = effectiveMeasurements.filter((m) => m.protocol !== "drop_rsi");
+    return verts.length > 0 ? Math.max(...verts.map((m) => m.heightCm)) : null;
+  }, [effectiveMeasurements]);
+
+  const priorBestJumpRsi = useMemo(() => {
+    const rsis = effectiveMeasurements
+      .filter((m) => m.protocol === "drop_rsi" && typeof m.rsi === "number")
+      .map((m) => m.rsi as number);
+    return rsis.length > 0 ? Math.max(...rsis) : null;
+  }, [effectiveMeasurements]);
+
+  const ensureJumpTracker = () => {
+    if (!liveJumpTrackerRef.current) {
+      liveJumpTrackerRef.current = new LiveJumpTracker({
+        isRsiMode,
+        repeat10_5: subProtocol === "repeat_rsi_10_5",
+        bodyWeightKg,
+        priorBestCm: priorBestJumpCm,
+        priorBestRsi: priorBestJumpRsi,
+      });
+    } else {
+      liveJumpTrackerRef.current.updateOptions({
+        isRsiMode,
+        repeat10_5: subProtocol === "repeat_rsi_10_5",
+        bodyWeightKg,
+        priorBestCm: priorBestJumpCm,
+        priorBestRsi: priorBestJumpRsi,
+      });
+    }
+    return liveJumpTrackerRef.current;
+  };
+
+  // Keep live AR session clock ticking during camera or simulation mode
+  const liveHudActive = (cameraActive || liveSimActive) && suite === "jump" && tab === "capture";
+  useEffect(() => {
+    if (!liveHudActive) {
+      setLiveSessionSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const id = window.setInterval(() => {
+      setLiveSessionSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [liveHudActive]);
+
+  // Real-time ~25fps live camera CV tracking loop when cameraActive is true
+  useEffect(() => {
+    if (!cameraActive || suite !== "jump" || tab !== "capture") {
+      return;
+    }
+    const tracker = ensureJumpTracker();
+    tracker.reset();
+    setLiveJumpSnap(tracker.getSnapshot());
+    if (!liveJumpOffscreenRef.current) {
+      liveJumpOffscreenRef.current = document.createElement("canvas");
+    }
+
+    const startMs = performance.now();
+    const timer = window.setInterval(() => {
+      const vid = liveVideoRef.current;
+      if (!vid || vid.readyState < 2 || vid.videoWidth <= 0 || vid.videoHeight <= 0) return;
+
+      const scale = Math.min(1, 180 / Math.max(vid.videoWidth, vid.videoHeight));
+      const sw = Math.max(32, Math.round(vid.videoWidth * scale));
+      const sh = Math.max(32, Math.round(vid.videoHeight * scale));
+      const off = liveJumpOffscreenRef.current!;
+      if (off.width !== sw || off.height !== sh) {
+        off.width = sw;
+        off.height = sh;
+      }
+      const offCtx = off.getContext("2d", { willReadFrequently: true });
+      if (!offCtx) return;
+
+      offCtx.drawImage(vid, 0, 0, sw, sh);
+      const tSec = (performance.now() - startMs) / 1000;
+      const { snapshot, event } = tracker.processFrame(offCtx, sw, sh, tSec);
+      setLiveJumpSnap(snapshot);
+
+      const coach = audioCoachRef.current;
+      if (event === "calibrated") {
+        coach.playLockCue();
+        coach.speak(isRsiMode ? "Ready to drop." : "Ready to jump.");
+      } else if (event === "pr" && snapshot.lastRep) {
+        coach.playTargetHitCue(true);
+        coach.speak(
+          isRsiMode && snapshot.lastRep.rsi !== null
+            ? `New best RSI ${snapshot.lastRep.rsi.toFixed(2)}`
+            : `New best ${activeUnit === "in" ? `${snapshot.lastRep.heightIn.toFixed(1)} inches` : `${snapshot.lastRep.heightCm.toFixed(1)} centimeters`}`
+        );
+      } else if (event === "rep" && snapshot.lastRep) {
+        coach.playTargetHitCue(false);
+        coach.speak(
+          isRsiMode && snapshot.lastRep.rsi !== null
+            ? `RSI ${snapshot.lastRep.rsi.toFixed(2)}`
+            : activeUnit === "in"
+              ? `${snapshot.lastRep.heightIn.toFixed(1)} inches`
+              : `${snapshot.lastRep.heightCm.toFixed(1)} centimeters`
+        );
+      } else if (event === "slow_ssc" && snapshot.lastRep) {
+        coach.playZoneWarnCue();
+        coach.speak(`Slow contact ${snapshot.lastRep.gctMs ?? 0} milliseconds`);
+      }
+
+      if (snapshot.lastRep && (event === "rep" || event === "pr" || event === "slow_ssc")) {
+        setContactStartSec(snapshot.lastRep.contactStartSec);
+        setTakeoffSec(snapshot.lastRep.takeoffSec);
+        setLandingSec(snapshot.lastRep.landingSec);
+        setSourceLabel(`Live AR Track · Rep ${snapshot.lastRep.repNumber}`);
+        setActiveDetectorModel("canvas2d-live-jump-ar-v1");
+      }
+    }, 40);
+
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraActive, suite, tab, isRsiMode, subProtocol, bodyWeightKg, activeUnit]);
+
+  const handleSimLiveJumpRep = () => {
+    setFramingPreview(null);
+    const tracker = ensureJumpTracker();
+    if (!liveSimActive) {
+      tracker.reset();
+      setLiveSimActive(true);
+    }
+    const { snapshot, event } = tracker.simulateRep();
+    setLiveJumpSnap(snapshot);
+    const coach = audioCoachRef.current;
+    if (event === "pr" && snapshot.lastRep) {
+      coach.playTargetHitCue(true);
+      coach.speak(
+        isRsiMode && snapshot.lastRep.rsi !== null
+          ? `New best RSI ${snapshot.lastRep.rsi.toFixed(2)}`
+          : `New best ${snapshot.lastRep.heightCm.toFixed(1)} centimeters`
+      );
+    } else if (event === "slow_ssc" && snapshot.lastRep) {
+      coach.playZoneWarnCue();
+      coach.speak(`Slow contact ${snapshot.lastRep.gctMs ?? 0} milliseconds`);
+    } else if (snapshot.lastRep) {
+      coach.playTargetHitCue(false);
+      coach.speak(
+        isRsiMode && snapshot.lastRep.rsi !== null
+          ? `RSI ${snapshot.lastRep.rsi.toFixed(2)}`
+          : `${snapshot.lastRep.heightCm.toFixed(1)} centimeters`
+      );
+    }
+
+    if (snapshot.lastRep) {
+      setContactStartSec(snapshot.lastRep.contactStartSec);
+      setTakeoffSec(snapshot.lastRep.takeoffSec);
+      setLandingSec(snapshot.lastRep.landingSec);
+      setSourceLabel(`Live AR Sim · Rep ${snapshot.lastRep.repNumber}`);
+      setActiveDetectorModel("canvas2d-live-jump-ar-sim-v1");
+    }
+  };
 
   const repeatDemoStats = useMemo(
     () => computeRepeatRsi10_5(DEMO_REPEAT_10_5_HOPS, "ft_div_gct"),
@@ -378,6 +555,9 @@ export default function Measure({
     setCvBaselineY(null);
     setClipFraming(null);
     setFramingPreview(null);
+    setLiveSimActive(false);
+    setLiveJumpSnap(null);
+    liveJumpTrackerRef.current?.reset();
     setActiveDetectorModel("canvas2d-jump-silhouette-v1");
     setActiveConfidence(undefined);
     setDetectMsg(null);
@@ -1333,6 +1513,28 @@ export default function Measure({
 
                   <button
                     type="button"
+                    className={`mini-pill ${liveSimActive ? "is-active" : ""}`}
+                    onClick={handleSimLiveJumpRep}
+                  >
+                    <Icon name="zap" size={14} /> {liveSimActive ? "Next Sim Rep" : "Sim Live Rep"}
+                  </button>
+
+                  {liveSimActive && (
+                    <button
+                      type="button"
+                      className="mini-pill"
+                      onClick={() => {
+                        setLiveSimActive(false);
+                        setLiveJumpSnap(null);
+                        liveJumpTrackerRef.current?.reset();
+                      }}
+                    >
+                      Exit Sim
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
                     className="mini-pill"
                     onClick={() => loadCalibratedDemo(testKind, boxHeightCm, subProtocol)}
                   >
@@ -1359,8 +1561,42 @@ export default function Measure({
                         <CameraFramingGuide
                           mode="jump"
                           videoRef={liveVideoRef}
-                          active={cameraActive}
+                          active={cameraActive && (!liveFraming?.ready || liveJumpSnap?.phase === "calibrating")}
                           onAssessmentChange={setLiveFraming}
+                        />
+                        <LiveMetricArHud
+                          suite="jump"
+                          active={cameraActive}
+                          sessionElapsedSec={liveSessionSec}
+                          statusLabel={
+                            liveJumpSnap?.phase === "airborne"
+                              ? "AIRBORNE"
+                              : liveJumpSnap?.phase === "calibrating"
+                                ? `CAL ${Math.round((liveJumpSnap?.calibrationProgress ?? 0) * 100)}%`
+                                : "ARMED"
+                          }
+                          statusTone={
+                            liveJumpSnap?.phase === "airborne"
+                              ? "active"
+                              : liveJumpSnap?.phase === "calibrating"
+                                ? "idle"
+                                : "ready"
+                          }
+                          counterLabel={subProtocol === "repeat_rsi_10_5" ? "HOP" : "REPS"}
+                          counterValue={
+                            subProtocol === "repeat_rsi_10_5"
+                              ? `${liveJumpSnap?.repCount ?? 0}/10`
+                              : String(liveJumpSnap?.repCount ?? 0).padStart(2, "0")
+                          }
+                          streakCount={liveJumpSnap?.streakCount ?? 0}
+                          streakLabel={isRsiMode ? "FAST SSC" : "STREAK"}
+                          flash={liveJumpSnap?.flash ?? null}
+                          audioEnabled={audioOn}
+                          voiceEnabled={voiceOn}
+                          onToggleAudio={() => setAudioOn((v) => !v)}
+                          onToggleVoice={() => setVoiceOn((v) => !v)}
+                          jumpSnapshot={liveJumpSnap}
+                          targetHeightCm={priorBestJumpCm ?? 60}
                         />
                         <div className="ja-camera-controls">
                           <button
@@ -1424,7 +1660,32 @@ export default function Measure({
                       />
                     )}
 
-                    {!cameraActive && (
+                    {!cameraActive && liveSimActive && liveJumpSnap && (
+                      <LiveMetricArHud
+                        suite="jump"
+                        active={liveSimActive}
+                        sessionElapsedSec={liveSessionSec}
+                        statusLabel={isRsiMode ? "LIVE RSI SIM" : "LIVE SIM"}
+                        statusTone={liveJumpSnap.lastRep?.fastSscValid === false ? "warn" : "active"}
+                        counterLabel={subProtocol === "repeat_rsi_10_5" ? "HOP" : "REPS"}
+                        counterValue={
+                          subProtocol === "repeat_rsi_10_5"
+                            ? `${liveJumpSnap.repCount}/10`
+                            : String(liveJumpSnap.repCount).padStart(2, "0")
+                        }
+                        streakCount={liveJumpSnap.streakCount}
+                        streakLabel={isRsiMode ? "FAST SSC" : "STREAK"}
+                        flash={liveJumpSnap.flash}
+                        audioEnabled={audioOn}
+                        voiceEnabled={voiceOn}
+                        onToggleAudio={() => setAudioOn((v) => !v)}
+                        onToggleVoice={() => setVoiceOn((v) => !v)}
+                        jumpSnapshot={liveJumpSnap}
+                        targetHeightCm={priorBestJumpCm ?? 60}
+                      />
+                    )}
+
+                    {!cameraActive && !liveSimActive && (
                       <div className="ja-stage-top-meta">
                         <span className="ja-demo-pill">{sourceLabel}</span>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>

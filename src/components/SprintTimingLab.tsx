@@ -4,6 +4,11 @@ import {
   type FramingAssessment,
   type FramingPreviewPreset,
 } from "../cv/framingGuide";
+import {
+  LiveAudioCoach,
+  LiveSprintTracker,
+  type LiveSprintSnapshot,
+} from "../cv/liveMetricEngine";
 import { analyzeVideoForSprint, type SprintOverlayFrame } from "../cv/visionEngine";
 import {
   buildCalibratedSprintDemo,
@@ -14,6 +19,7 @@ import {
 import { getManilaDateKey, type SprintSessionRecord } from "../db/fazoneDb";
 import { CameraFramingGuide, FramingStatusBadge } from "./CameraFramingGuide";
 import { Icon } from "./Icons";
+import LiveMetricArHud from "./LiveMetricArHud";
 
 const GUEST_SPRINTS_KEY = "fazone_measure_guest_sprints_v1";
 const DRILL_KEYS: readonly SprintDrillKey[] = [
@@ -213,6 +219,13 @@ export default function SprintTimingLab({
   const [saving, setSaving] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
+  // Live Metric + HomeCourt AR state
+  const [liveSimActive, setLiveSimActive] = useState<boolean>(false);
+  const [liveSprintSnap, setLiveSprintSnap] = useState<LiveSprintSnapshot | null>(null);
+  const [audioOn, setAudioOn] = useState<boolean>(true);
+  const [voiceOn, setVoiceOn] = useState<boolean>(false);
+  const [liveSessionSec, setLiveSessionSec] = useState<number>(0);
+
   const sprintPreviewAssessment = useMemo(
     () => (framingPreview ? buildFramingPreviewScenario("sprint", framingPreview) : null),
     [framingPreview]
@@ -227,12 +240,127 @@ export default function SprintTimingLab({
   const draggingGateRef = useRef<"start" | "finish" | null>(null);
   const demoTimeRef = useRef<number>(0);
   const lastRafRef = useRef<number>(0);
+  const liveSprintOffscreenRef = useRef<HTMLCanvasElement | null>(null);
+  const liveSprintTrackerRef = useRef<LiveSprintTracker | null>(null);
+  const audioCoachRef = useRef<LiveAudioCoach>(new LiveAudioCoach(true, false));
+
+  useEffect(() => {
+    audioCoachRef.current.audioEnabled = audioOn;
+    audioCoachRef.current.voiceEnabled = voiceOn;
+  }, [audioOn, voiceOn]);
 
   const demoData = useMemo(() => buildCalibratedSprintDemo(drill), [drill]);
   const analysis = sourceMode === "video" && videoAnalysis ? videoAnalysis : demoData.analysis;
   const spec = SPRINT_DRILL_SPECS[drill];
   const effectiveFps = sourceMode === "video" ? (videoAnalysis?.fps ?? fps) : fps;
   const gctLowConfidence = effectiveFps < 120 || analysis.gctConfidenceWarning !== null;
+  const splitFractions = useMemo(
+    () =>
+      spec.type === "linear"
+        ? spec.splitMarksM.filter((m) => m < spec.distanceM).map((m) => m / spec.distanceM)
+        : [],
+    [spec]
+  );
+
+  const ensureSprintTracker = () => {
+    const priorBest = effectiveSessions
+      .filter((s) => s.drill === drill)
+      .reduce<number | null>((best, s) => (best === null || s.totalSec < best ? s.totalSec : best), null);
+    if (!liveSprintTrackerRef.current) {
+      liveSprintTrackerRef.current = new LiveSprintTracker({
+        drill,
+        startGatePct,
+        finishGatePct,
+        priorBestSec: priorBest,
+      });
+    } else {
+      liveSprintTrackerRef.current.updateDrill(drill);
+      liveSprintTrackerRef.current.updateGates(startGatePct, finishGatePct);
+    }
+    return liveSprintTrackerRef.current;
+  };
+
+  useEffect(() => {
+    if (!cameraActive && !liveSimActive) {
+      setLiveSessionSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const id = window.setInterval(() => {
+      setLiveSessionSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [cameraActive, liveSimActive]);
+
+  // Real-time ~25fps virtual gate crossing loop during active camera capture
+  useEffect(() => {
+    if (!cameraActive) return;
+    const tracker = ensureSprintTracker();
+    tracker.reset();
+    setLiveSprintSnap(tracker.getSnapshot());
+    if (!liveSprintOffscreenRef.current) {
+      liveSprintOffscreenRef.current = document.createElement("canvas");
+    }
+    const startMs = performance.now();
+    const timer = window.setInterval(() => {
+      const vid = liveVideoRef.current;
+      if (!vid || vid.readyState < 2 || vid.videoWidth <= 0 || vid.videoHeight <= 0) return;
+      const scale = Math.min(1, 180 / Math.max(vid.videoWidth, vid.videoHeight));
+      const sw = Math.max(32, Math.round(vid.videoWidth * scale));
+      const sh = Math.max(32, Math.round(vid.videoHeight * scale));
+      const off = liveSprintOffscreenRef.current!;
+      if (off.width !== sw || off.height !== sh) {
+        off.width = sw;
+        off.height = sh;
+      }
+      const offCtx = off.getContext("2d", { willReadFrequently: true });
+      if (!offCtx) return;
+      offCtx.drawImage(vid, 0, 0, sw, sh);
+      const { snapshot, event } = tracker.processFrame(offCtx, sw, sh, (performance.now() - startMs) / 1000);
+      setLiveSprintSnap(snapshot);
+      const coach = audioCoachRef.current;
+      if (event === "start") {
+        coach.playGateTickCue(false);
+        coach.speak("Go");
+      } else if (event === "split") {
+        coach.playGateTickCue(false);
+      } else if (event === "pr" && snapshot.lastRun) {
+        coach.playTargetHitCue(true);
+        coach.speak(`New best ${snapshot.lastRun.totalSec.toFixed(2)} seconds`);
+      } else if (event === "finish" && snapshot.lastRun) {
+        coach.playGateTickCue(true);
+        coach.speak(`${snapshot.lastRun.totalSec.toFixed(2)} seconds`);
+      } else if (event === "rearmed") {
+        coach.playLockCue();
+      }
+    }, 40);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraActive, drill]);
+
+  useEffect(() => {
+    liveSprintTrackerRef.current?.updateGates(startGatePct, finishGatePct);
+  }, [startGatePct, finishGatePct]);
+
+  const handleSimLiveSprintRun = () => {
+    setFramingPreview(null);
+    const tracker = ensureSprintTracker();
+    if (!liveSimActive) {
+      tracker.reset();
+      setLiveSimActive(true);
+    }
+    const { snapshot, event } = tracker.simulateRun();
+    setLiveSprintSnap(snapshot);
+    const coach = audioCoachRef.current;
+    if (event === "pr" && snapshot.lastRun) {
+      coach.playTargetHitCue(true);
+      coach.speak(`New best ${snapshot.lastRun.totalSec.toFixed(2)} seconds`);
+    } else if (snapshot.lastRun) {
+      coach.playGateTickCue(true);
+      coach.speak(`${snapshot.lastRun.totalSec.toFixed(2)} seconds`);
+    }
+    setSourceLabel(`Live Gate Sim · Run ${snapshot.runCount}`);
+  };
 
   useEffect(() => {
     return () => {
@@ -537,6 +665,9 @@ export default function SprintTimingLab({
     setVideoFrames([]);
     setClipFraming(null);
     setFramingPreview(null);
+    setLiveSimActive(false);
+    setLiveSprintSnap(null);
+    liveSprintTrackerRef.current?.reset();
     setSourceMode("demo");
     setFallbackNote(null);
     setSaveFeedback(null);
@@ -670,6 +801,28 @@ export default function SprintTimingLab({
             <input type="file" accept="video/*" onChange={handleUploadFile} style={{ display: "none" }} />
           </label>
 
+          <button
+            type="button"
+            className={`mini-pill ${liveSimActive ? "is-active" : ""}`}
+            onClick={handleSimLiveSprintRun}
+          >
+            <Icon name="zap" size={14} /> {liveSimActive ? "Next Sim Run" : "Sim Live Run"}
+          </button>
+
+          {liveSimActive && (
+            <button
+              type="button"
+              className="mini-pill"
+              onClick={() => {
+                setLiveSimActive(false);
+                setLiveSprintSnap(null);
+                liveSprintTrackerRef.current?.reset();
+              }}
+            >
+              Exit Sim
+            </button>
+          )}
+
           <button type="button" className="mini-pill" onClick={loadDemo}>
             Calibrated Demo
           </button>
@@ -718,8 +871,45 @@ export default function SprintTimingLab({
             <CameraFramingGuide
               mode="sprint"
               videoRef={liveVideoRef}
-              active={cameraActive}
+              active={cameraActive && !liveFraming?.ready}
               onAssessmentChange={setLiveFraming}
+            />
+            <LiveMetricArHud
+              suite="sprint"
+              active={cameraActive}
+              sessionElapsedSec={liveSessionSec}
+              statusLabel={
+                liveSprintSnap?.phase === "running"
+                  ? "TIMING"
+                  : liveSprintSnap?.phase === "finished"
+                    ? "FINISHED"
+                    : "READY TO RUN"
+              }
+              statusTone={
+                liveSprintSnap?.phase === "running"
+                  ? "active"
+                  : liveSprintSnap?.phase === "finished"
+                    ? "warn"
+                    : "ready"
+              }
+              counterLabel="RUNS"
+              counterValue={String(liveSprintSnap?.runCount ?? 0).padStart(2, "0")}
+              streakCount={liveSprintSnap?.lastRun?.isPr ? 2 : 0}
+              streakLabel="NEW BEST"
+              flash={liveSprintSnap?.flash ?? null}
+              audioEnabled={audioOn}
+              voiceEnabled={voiceOn}
+              onToggleAudio={() => setAudioOn((v) => !v)}
+              onToggleVoice={() => setVoiceOn((v) => !v)}
+              sprintSnapshot={liveSprintSnap}
+              startGatePct={startGatePct}
+              finishGatePct={finishGatePct}
+              splitFractions={splitFractions}
+              liveClockText={
+                liveSprintSnap?.phase === "running"
+                  ? `${liveSprintSnap.elapsedSec.toFixed(2)} s`
+                  : null
+              }
             />
             <div className="ja-camera-controls">
               <button
@@ -770,22 +960,47 @@ export default function SprintTimingLab({
                 previewAssessment={sprintPreviewAssessment}
               />
             )}
-            <div className="ja-stage-top-meta">
-              <span className="ja-demo-pill">{sourceLabel}</span>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className={`mlab-detector-pill ${detectorLabel !== "Offline CV" ? "is-cloud" : ""}`}
-                  onClick={onOpenCvDrawer}
-                  style={{ pointerEvents: "auto", cursor: onOpenCvDrawer ? "pointer" : "default" }}
-                >
-                  {detectorLabel}
-                </button>
-                <button type="button" className="ja-stage-play-btn" onClick={togglePlayback}>
-                  {isPlaying ? "Pause" : "Play"}
-                </button>
+            {liveSimActive && liveSprintSnap && (
+              <LiveMetricArHud
+                suite="sprint"
+                active={liveSimActive}
+                sessionElapsedSec={liveSessionSec}
+                statusLabel={liveSprintSnap.phase === "finished" ? "FINISHED" : "LIVE GATE SIM"}
+                statusTone={liveSprintSnap.lastRun?.isPr ? "ready" : "active"}
+                counterLabel="RUNS"
+                counterValue={String(liveSprintSnap.runCount).padStart(2, "0")}
+                streakCount={liveSprintSnap.lastRun?.isPr ? 2 : 0}
+                streakLabel="NEW BEST"
+                flash={liveSprintSnap.flash}
+                audioEnabled={audioOn}
+                voiceEnabled={voiceOn}
+                onToggleAudio={() => setAudioOn((v) => !v)}
+                onToggleVoice={() => setVoiceOn((v) => !v)}
+                sprintSnapshot={liveSprintSnap}
+                startGatePct={startGatePct}
+                finishGatePct={finishGatePct}
+                splitFractions={splitFractions}
+                liveClockText={null}
+              />
+            )}
+            {!liveSimActive && (
+              <div className="ja-stage-top-meta">
+                <span className="ja-demo-pill">{sourceLabel}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className={`mlab-detector-pill ${detectorLabel !== "Offline CV" ? "is-cloud" : ""}`}
+                    onClick={onOpenCvDrawer}
+                    style={{ pointerEvents: "auto", cursor: onOpenCvDrawer ? "pointer" : "default" }}
+                  >
+                    {detectorLabel}
+                  </button>
+                  <button type="button" className="ja-stage-play-btn" onClick={togglePlayback}>
+                    {isPlaying ? "Pause" : "Play"}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </>
         )}
       </div>

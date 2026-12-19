@@ -56,6 +56,9 @@ const paths = {
   timer: <path d="M10 2h4M12 14l3-3M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z" />,
   cpu: <path d="M9 9h6v6H9V9Zm-3-3h12v12H6V6Zm3-3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3" />,
   layers: <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Zm-9 9 9 4.5 9-4.5M3 16.5 12 21l9-4.5" />,
+  volume: <path d="M11 5 6 9H3v6h3l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6" />,
+  volumeOff: <path d="M11 5 6 9H3v6h3l5 4V5Zm10 4-6 6m0-6 6 6" />,
+  target: <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-4a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0-3.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof paths;
