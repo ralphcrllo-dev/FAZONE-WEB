@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { JumpProtocol } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
+import { CameraFramingGuide, FramingStatusBadge } from "../components/CameraFramingGuide";
 import JumpResultsView from "../components/JumpResultsView";
 import LiftVbtLab from "../components/LiftVbtLab";
 import SprintTimingLab from "../components/SprintTimingLab";
 import VisionModelDrawer from "../components/VisionModelDrawer";
+import {
+  buildFramingPreviewScenario,
+  type FramingAssessment,
+  type FramingPreviewPreset,
+} from "../cv/framingGuide";
 import { getRoboflowConfig, type RoboflowConfig } from "../cv/roboflowAdapter";
 import { analyzeVideoForJumpCv, type JumpOverlayFrame } from "../cv/visionEngine";
 import { computeJumpMetrics, detectMotionSpikesFromSeries } from "../data/jumpPhysics";
@@ -170,10 +176,13 @@ export default function Measure({
   const [activeDetectorModel, setActiveDetectorModel] = useState<string>("canvas2d-jump-silhouette-v1");
   const [activeConfidence, setActiveConfidence] = useState<number | undefined>(undefined);
 
-  // Camera state
+  // Camera & framing state
   const [cameraActive, setCameraActive] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [liveFraming, setLiveFraming] = useState<FramingAssessment | null>(null);
+  const [clipFraming, setClipFraming] = useState<FramingAssessment | null>(null);
+  const [framingPreview, setFramingPreview] = useState<FramingPreviewPreset | null>(null);
 
   // Detection / Feedback / Share PNG
   const [detecting, setDetecting] = useState(false);
@@ -198,6 +207,10 @@ export default function Measure({
   const repeatDemoStats = useMemo(
     () => computeRepeatRsi10_5(DEMO_REPEAT_10_5_HOPS, "ft_div_gct"),
     []
+  );
+  const jumpPreviewAssessment = useMemo(
+    () => (framingPreview ? buildFramingPreviewScenario("jump", framingPreview) : null),
+    [framingPreview]
   );
 
   useEffect(() => {
@@ -343,6 +356,7 @@ export default function Measure({
     }
     setCameraActive(false);
     setIsRecording(false);
+    setLiveFraming(null);
   };
 
   const loadCalibratedDemo = (
@@ -362,6 +376,8 @@ export default function Measure({
     setCardUrl(null);
     setCvFrames([]);
     setCvBaselineY(null);
+    setClipFraming(null);
+    setFramingPreview(null);
     setActiveDetectorModel("canvas2d-jump-silhouette-v1");
     setActiveConfidence(undefined);
     setDetectMsg(null);
@@ -439,6 +455,8 @@ export default function Measure({
     setSaveFeedback(null);
     setCardUrl(null);
     setCvFrames([]);
+    setClipFraming(null);
+    setFramingPreview(null);
 
     if (profileId) {
       const clipId = `clip-${Date.now()}`;
@@ -458,6 +476,7 @@ export default function Measure({
   const startCamera = async () => {
     setCameraError(null);
     setSaveFeedback(null);
+    setFramingPreview(null);
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Rear camera capture requires HTTPS or a modern mobile browser.");
@@ -506,6 +525,7 @@ export default function Measure({
       setVideoUrl(nextUrl);
       setSourceLabel(`Camera Capture · ${fps}fps`);
       setCvFrames([]);
+      setClipFraming(null);
       stopCamera();
 
       if (profileId) {
@@ -562,6 +582,7 @@ export default function Measure({
       setCvBaselineY(cvRes.baselineY);
       setCvDims({ w: cvRes.width, h: cvRes.height });
       setActiveDetectorModel(cvRes.detectorModel);
+      setClipFraming(cvRes.framingReport);
 
       if (cvRes.frames.length > 0) {
         const avgConf =
@@ -742,6 +763,8 @@ export default function Measure({
     setSaveFeedback(null);
     setCardUrl(null);
     setCvFrames([]);
+    setClipFraming(null);
+    setFramingPreview(null);
     setTab("tests");
   };
 
@@ -1321,17 +1344,41 @@ export default function Measure({
 
                 {/* Large Unobstructed 9:16 Portrait Capture Stage */}
                 <div className="ja-portrait-column">
+                  {!cameraActive && (
+                    <FramingStatusBadge
+                      assessment={clipFraming}
+                      previewPreset={framingPreview}
+                      onSelectPreview={setFramingPreview}
+                      compact
+                    />
+                  )}
                   <div className="ja-stage ja-stage--portrait">
                     {cameraActive ? (
                       <div className="ja-camera-live">
                         <video ref={liveVideoRef} playsInline muted className="ja-video ja-video--live" />
+                        <CameraFramingGuide
+                          mode="jump"
+                          videoRef={liveVideoRef}
+                          active={cameraActive}
+                          onAssessmentChange={setLiveFraming}
+                        />
                         <div className="ja-camera-controls">
                           <button
                             type="button"
-                            className={`fa-btn ${isRecording ? "fa-btn--danger-ghost" : "fa-btn--primary"}`}
+                            className={`fa-btn ${
+                              isRecording
+                                ? "fa-btn--danger-ghost"
+                                : liveFraming && !liveFraming.ready
+                                  ? "fg-record-warn"
+                                  : "fa-btn--primary"
+                            }`}
                             onClick={toggleRecording}
                           >
-                            {isRecording ? "Stop & Analyze Clip" : "Start Recording Jump"}
+                            {isRecording
+                              ? "Stop & Analyze Clip"
+                              : liveFraming && !liveFraming.ready
+                                ? "Record Anyway · Adjust Frame"
+                                : "Start Recording Jump"}
                           </button>
                         </div>
                       </div>
@@ -1366,6 +1413,14 @@ export default function Measure({
                         ref={overlayCanvasRef}
                         className="mlab-cv-canvas"
                         aria-label="Live athlete bounding box and hip/ankle/toe tracking overlay"
+                      />
+                    )}
+
+                    {!cameraActive && jumpPreviewAssessment && (
+                      <CameraFramingGuide
+                        mode="jump"
+                        active={false}
+                        previewAssessment={jumpPreviewAssessment}
                       />
                     )}
 

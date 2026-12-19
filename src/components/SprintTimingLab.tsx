@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildFramingPreviewScenario,
+  type FramingAssessment,
+  type FramingPreviewPreset,
+} from "../cv/framingGuide";
 import { analyzeVideoForSprint, type SprintOverlayFrame } from "../cv/visionEngine";
 import {
   buildCalibratedSprintDemo,
@@ -7,6 +12,7 @@ import {
   type SprintDrillKey,
 } from "../data/metricPhysics";
 import { getManilaDateKey, type SprintSessionRecord } from "../db/fazoneDb";
+import { CameraFramingGuide, FramingStatusBadge } from "./CameraFramingGuide";
 import { Icon } from "./Icons";
 
 const GUEST_SPRINTS_KEY = "fazone_measure_guest_sprints_v1";
@@ -201,8 +207,16 @@ export default function SprintTimingLab({
   const [videoAnalysis, setVideoAnalysis] = useState<SprintAnalysis | null>(null);
   const [videoFrames, setVideoFrames] = useState<SprintOverlayFrame[]>([]);
   const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 480, h: 270 });
+  const [liveFraming, setLiveFraming] = useState<FramingAssessment | null>(null);
+  const [clipFraming, setClipFraming] = useState<FramingAssessment | null>(null);
+  const [framingPreview, setFramingPreview] = useState<FramingPreviewPreset | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
+  const sprintPreviewAssessment = useMemo(
+    () => (framingPreview ? buildFramingPreviewScenario("sprint", framingPreview) : null),
+    [framingPreview]
+  );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -406,6 +420,7 @@ export default function SprintTimingLab({
     }
     setCameraActive(false);
     setIsRecording(false);
+    setLiveFraming(null);
   };
 
   const runVideoSprintAnalysis = async (url: string, label: string, targetDrill = drill) => {
@@ -430,6 +445,7 @@ export default function SprintTimingLab({
       setVideoFrames(res.frames);
       setVideoDims({ w: res.width, h: res.height });
       setActiveDetector(res.detectorModel);
+      setClipFraming(res.framingReport);
       if (res.fallbackReason) setFallbackNote(res.fallbackReason);
       setSourceLabel(label);
     } catch {
@@ -449,12 +465,15 @@ export default function SprintTimingLab({
     setVideoUrl(nextUrl);
     setSourceMode("video");
     setIsPlaying(false);
+    setClipFraming(null);
+    setFramingPreview(null);
     await runVideoSprintAnalysis(nextUrl, file.name);
   };
 
   const startCamera = async () => {
     setCameraError(null);
     setSaveFeedback(null);
+    setFramingPreview(null);
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Rear camera capture requires HTTPS or a modern mobile browser.");
@@ -516,6 +535,8 @@ export default function SprintTimingLab({
     }
     setVideoAnalysis(null);
     setVideoFrames([]);
+    setClipFraming(null);
+    setFramingPreview(null);
     setSourceMode("demo");
     setFallbackNote(null);
     setSaveFeedback(null);
@@ -680,18 +701,43 @@ export default function SprintTimingLab({
         </div>
       )}
 
+      {!cameraActive && (
+        <FramingStatusBadge
+          assessment={clipFraming}
+          previewPreset={framingPreview}
+          onSelectPreview={setFramingPreview}
+          compact
+        />
+      )}
+
       {/* Sideline Virtual Dual-Gate Stage */}
       <div className="ja-stage spr-stage">
         {cameraActive ? (
           <div className="ja-camera-live">
             <video ref={liveVideoRef} playsInline muted className="ja-video ja-video--live" />
+            <CameraFramingGuide
+              mode="sprint"
+              videoRef={liveVideoRef}
+              active={cameraActive}
+              onAssessmentChange={setLiveFraming}
+            />
             <div className="ja-camera-controls">
               <button
                 type="button"
-                className={`fa-btn ${isRecording ? "fa-btn--danger-ghost" : "fa-btn--primary"}`}
+                className={`fa-btn ${
+                  isRecording
+                    ? "fa-btn--danger-ghost"
+                    : liveFraming && !liveFraming.ready
+                      ? "fg-record-warn"
+                      : "fa-btn--primary"
+                }`}
                 onClick={toggleRecording}
               >
-                {isRecording ? "Stop & Time Sprint" : "Start Recording Sprint"}
+                {isRecording
+                  ? "Stop & Time Sprint"
+                  : liveFraming && !liveFraming.ready
+                    ? "Record Anyway · Adjust Frame"
+                    : "Start Recording Sprint"}
               </button>
             </div>
           </div>
@@ -717,6 +763,13 @@ export default function SprintTimingLab({
               onPointerCancel={handleGatePointerUp}
               aria-label="Interactive sprint start and finish virtual gates"
             />
+            {sprintPreviewAssessment && (
+              <CameraFramingGuide
+                mode="sprint"
+                active={false}
+                previewAssessment={sprintPreviewAssessment}
+              />
+            )}
             <div className="ja-stage-top-meta">
               <span className="ja-demo-pill">{sourceLabel}</span>
               <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap" }}>

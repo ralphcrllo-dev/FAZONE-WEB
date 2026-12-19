@@ -1,4 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildFramingPreviewScenario,
+  type FramingAssessment,
+  type FramingPreviewPreset,
+} from "../cv/framingGuide";
 import { analyzeVideoForLiftVbt, type LiftOverlayFrame } from "../cv/visionEngine";
 import { kgToLb, lbToKg } from "../data/jumpPhysics";
 import {
@@ -14,6 +19,7 @@ import {
   type LiftVbtSessionRecord,
   type WeightUnit,
 } from "../db/fazoneDb";
+import { CameraFramingGuide, FramingStatusBadge } from "./CameraFramingGuide";
 import { Icon } from "./Icons";
 
 const GUEST_LIFTS_KEY = "fazone_measure_guest_lifts_v1";
@@ -226,8 +232,16 @@ export default function LiftVbtLab({
   const [videoAnalysis, setVideoAnalysis] = useState<LiftVbtAnalysis | null>(null);
   const [videoFrames, setVideoFrames] = useState<LiftOverlayFrame[]>([]);
   const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 480, h: 640 });
+  const [liveFraming, setLiveFraming] = useState<FramingAssessment | null>(null);
+  const [clipFraming, setClipFraming] = useState<FramingAssessment | null>(null);
+  const [framingPreview, setFramingPreview] = useState<FramingPreviewPreset | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
+  const liftPreviewAssessment = useMemo(
+    () => (framingPreview ? buildFramingPreviewScenario("lift", framingPreview) : null),
+    [framingPreview]
+  );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -518,6 +532,7 @@ export default function LiftVbtLab({
     }
     setCameraActive(false);
     setIsRecording(false);
+    setLiveFraming(null);
   };
 
   const runVideoLiftAnalysis = async (url: string, label: string) => {
@@ -542,6 +557,7 @@ export default function LiftVbtLab({
       setVideoFrames(res.frames);
       setVideoDims({ w: res.width, h: res.height });
       setActiveDetector(res.detectorModel);
+      setClipFraming(res.framingReport);
       if (res.fallbackReason) setFallbackNote(res.fallbackReason);
       setSourceLabel(label);
     } catch {
@@ -561,12 +577,15 @@ export default function LiftVbtLab({
     setVideoUrl(nextUrl);
     setSourceMode("video");
     setIsPlaying(false);
+    setClipFraming(null);
+    setFramingPreview(null);
     await runVideoLiftAnalysis(nextUrl, file.name);
   };
 
   const startCamera = async () => {
     setCameraError(null);
     setSaveFeedback(null);
+    setFramingPreview(null);
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("Rear camera capture requires HTTPS or a modern mobile browser.");
@@ -628,6 +647,8 @@ export default function LiftVbtLab({
     }
     setVideoAnalysis(null);
     setVideoFrames([]);
+    setClipFraming(null);
+    setFramingPreview(null);
     setSourceMode("demo");
     setFallbackNote(null);
     setSaveFeedback(null);
@@ -831,17 +852,41 @@ export default function LiftVbtLab({
 
       {/* Full Portrait Stage */}
       <div className="ja-portrait-column">
+        {!cameraActive && (
+          <FramingStatusBadge
+            assessment={clipFraming}
+            previewPreset={framingPreview}
+            onSelectPreview={setFramingPreview}
+            compact
+          />
+        )}
         <div className="ja-stage ja-stage--portrait vbt-stage">
           {cameraActive ? (
             <div className="ja-camera-live">
               <video ref={liveVideoRef} playsInline muted className="ja-video ja-video--live" />
+              <CameraFramingGuide
+                mode="lift"
+                videoRef={liveVideoRef}
+                active={cameraActive}
+                onAssessmentChange={setLiveFraming}
+              />
               <div className="ja-camera-controls">
                 <button
                   type="button"
-                  className={`fa-btn ${isRecording ? "fa-btn--danger-ghost" : "fa-btn--primary"}`}
+                  className={`fa-btn ${
+                    isRecording
+                      ? "fa-btn--danger-ghost"
+                      : liveFraming && !liveFraming.ready
+                        ? "fg-record-warn"
+                        : "fa-btn--primary"
+                  }`}
                   onClick={toggleRecording}
                 >
-                  {isRecording ? "Stop & Analyze Set" : "Start Recording Set"}
+                  {isRecording
+                    ? "Stop & Analyze Set"
+                    : liveFraming && !liveFraming.ready
+                      ? "Record Anyway · Adjust Frame"
+                      : "Start Recording Lift"}
                 </button>
               </div>
             </div>
@@ -859,6 +904,14 @@ export default function LiftVbtLab({
                 />
               )}
               <canvas ref={canvasRef} className="mlab-cv-canvas" aria-label="Barbell plate and bar path overlay" />
+
+              {liftPreviewAssessment && (
+                <CameraFramingGuide
+                  mode="lift"
+                  active={false}
+                  previewAssessment={liftPreviewAssessment}
+                />
+              )}
 
               <div className="ja-stage-top-meta">
                 <span className="ja-demo-pill">{sourceLabel}</span>
