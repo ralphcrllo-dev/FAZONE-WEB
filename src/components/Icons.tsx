@@ -52,6 +52,10 @@ const paths = {
   minus: <path d="M5 12h14" />,
   refresh: <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" />,
   activity: <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />,
+  barbell: <path d="M2 12h20M6 7v10M18 7v10M3.5 9v6M20.5 9v6" />,
+  timer: <path d="M10 2h4M12 14l3-3M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z" />,
+  cpu: <path d="M9 9h6v6H9V9Zm-3-3h12v12H6V6Zm3-3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3" />,
+  layers: <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Zm-9 9 9 4.5 9-4.5M3 16.5 12 21l9-4.5" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof paths;
