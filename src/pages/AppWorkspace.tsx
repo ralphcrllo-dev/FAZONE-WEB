@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AthleteTier, EquipmentTrack } from "../../shared/catalog";
 import { Icon } from "../components/Icons";
+import TrainingStackCalendar from "../components/TrainingStackCalendar";
 import { FLAGSHIP_PROGRAM, peso } from "../data";
 import { advanceWorkoutDay, resolveDayWorkout } from "../data/programSystem";
 import { computeReadinessScore } from "../data/recoveryEngine";
 import {
   clearCachedAccountSession,
   createDefaultSorenessMap,
+  deleteStackPlanEntryLocal,
   ensureAthleteProfileForAccount,
   flushOfflineSyncQueue,
   getAppPreferences,
@@ -14,22 +16,31 @@ import {
   getTodayRecoveryCheckin,
   hydrateFromRemoteAccount,
   listJumpMeasurements,
+  listLiftVbtSessions,
   listMediaBlobs,
   listRecoveryCheckins,
+  listSprintSessions,
+  listStackPlanEntries,
   listWorkoutSessions,
   saveAppPreferences,
   saveCachedAccountSession,
   saveJumpMeasurementLocal,
+  saveLiftVbtSessionLocal,
   saveRecoveryCheckinLocal,
+  saveSprintSessionLocal,
+  saveStackPlanEntryLocal,
   saveWorkoutSessionLocal,
   updateAthleteProfileLocal,
   type AppPreferencesRecord,
   type AthleteProfileLocal,
   type JointZoneId,
   type JumpMeasurementRecord,
+  type LiftVbtSessionRecord,
   type LoggedExerciseRecord,
   type MediaBlobRecord,
   type RecoveryCheckinRecord,
+  type SprintSessionRecord,
+  type StackPlanEntryRecord,
   type WorkoutSessionRecord,
 } from "../db/fazoneDb";
 import { authGetSession, authPostAction, portalApiCall, type PublicAthleteAccount } from "../lib/api";
@@ -48,7 +59,8 @@ import RecoveryView from "./RecoveryView";
 import TodayView from "./TodayView";
 import WorkoutsView from "./WorkoutsView";
 
-export type AppTab = "today" | "workouts" | "analyzer" | "recovery" | "progress";
+export type AppTab = "today" | "planner" | "workouts" | "analyzer" | "recovery" | "progress";
+export type LabSuite = "jump" | "lift" | "sprint";
 
 export default function AppWorkspace({
   account,
@@ -60,6 +72,7 @@ export default function AppWorkspace({
   go: (r: Route, q?: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<AppTab>("today");
+  const [labSuite, setLabSuite] = useState<LabSuite>("jump");
   const [checkingAccess, setCheckingAccess] = useState(true);
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator !== "undefined" ? navigator.onLine !== false : true
@@ -75,6 +88,9 @@ export default function AppWorkspace({
   const [profile, setProfile] = useState<AthleteProfileLocal | null>(null);
   const [workouts, setWorkouts] = useState<WorkoutSessionRecord[]>([]);
   const [measurements, setMeasurements] = useState<JumpMeasurementRecord[]>([]);
+  const [liftSessions, setLiftSessions] = useState<LiftVbtSessionRecord[]>([]);
+  const [sprintSessions, setSprintSessions] = useState<SprintSessionRecord[]>([]);
+  const [stackPlans, setStackPlans] = useState<StackPlanEntryRecord[]>([]);
   const [recentCheckins, setRecentCheckins] = useState<RecoveryCheckinRecord[]>([]);
   const [todayCheckin, setTodayCheckin] = useState<RecoveryCheckinRecord | null>(null);
   const [mediaBlobs, setMediaBlobs] = useState<MediaBlobRecord[]>([]);
@@ -104,10 +120,13 @@ export default function AppWorkspace({
       });
       await hydrateFromRemoteAccount(prof.id, acc);
 
-      const [p, w, j, cList, tCheck, blobs] = await Promise.all([
+      const [p, w, j, l, sp, st, cList, tCheck, blobs] = await Promise.all([
         getAppPreferences(),
         listWorkoutSessions(prof.id),
         listJumpMeasurements(prof.id),
+        listLiftVbtSessions(prof.id),
+        listSprintSessions(prof.id),
+        listStackPlanEntries(prof.id),
         listRecoveryCheckins(prof.id),
         getTodayRecoveryCheckin(prof.id),
         listMediaBlobs(prof.id),
@@ -116,6 +135,9 @@ export default function AppWorkspace({
       const unsynced =
         w.filter((x) => x.syncStatus === "pending").length +
         j.filter((x) => x.syncStatus === "pending").length +
+        l.filter((x) => x.syncStatus === "pending").length +
+        sp.filter((x) => x.syncStatus === "pending").length +
+        st.filter((x) => x.syncStatus === "pending").length +
         cList.filter((x) => x.syncStatus === "pending").length;
 
       setPrefs(p);
@@ -124,6 +146,9 @@ export default function AppWorkspace({
       setRunnerDay(prof.currentDay);
       setWorkouts(w);
       setMeasurements(j);
+      setLiftSessions(l);
+      setSprintSessions(sp);
+      setStackPlans(st);
       setRecentCheckins(cList);
       setTodayCheckin(tCheck);
       setMediaBlobs(blobs);
@@ -395,8 +420,8 @@ export default function AppWorkspace({
 
             <div className="gate-perks">
               <span><Icon name="check" size={14} /> Beginner, Intermediate &amp; Advanced 4-Wk Tracks</span>
-              <span><Icon name="check" size={14} /> Offline Motion Demos + Camera Jump &amp; RSI Analyzer</span>
-              <span><Icon name="check" size={14} /> Sleep Cycle &amp; PH Fueling Recovery Engine</span>
+              <span><Icon name="check" size={14} /> Offline Motion Demos + Camera Jump, Lift VBT &amp; Sprint Lab</span>
+              <span><Icon name="check" size={14} /> Training Stack Planner + Sleep Cycle &amp; PH Fueling Engine</span>
             </div>
 
             <div style={{ display: "grid", gap: "0.65rem", width: "100%", marginTop: "0.5rem" }}>
@@ -475,6 +500,12 @@ export default function AppWorkspace({
     if (isOnline && account) {
       void flushSyncWithFeedback(profile.id, account, false);
     }
+  };
+
+  const openLabSuite = (suite: LabSuite) => {
+    setLabSuite(suite);
+    setRunnerOpen(false);
+    setActiveTab("analyzer");
   };
 
   const handleUpdateProfile = async (patch: Partial<Omit<AthleteProfileLocal, "id" | "accountId">>) => {
@@ -574,6 +605,45 @@ export default function AppWorkspace({
     syncAfterWrite();
   };
 
+  const handleSaveLiftSession = async (
+    entry: Omit<LiftVbtSessionRecord, "id" | "syncStatus" | "manilaDate">
+  ) => {
+    await saveLiftVbtSessionLocal({
+      id: `lft-${Date.now()}`,
+      ...entry,
+    });
+    setLiftSessions(await listLiftVbtSessions(profile.id));
+    syncAfterWrite();
+  };
+
+  const handleSaveSprintSession = async (
+    entry: Omit<SprintSessionRecord, "id" | "syncStatus" | "manilaDate">
+  ) => {
+    await saveSprintSessionLocal({
+      id: `spr-${Date.now()}`,
+      ...entry,
+    });
+    setSprintSessions(await listSprintSessions(profile.id));
+    syncAfterWrite();
+  };
+
+  const handleSaveStackPlanEntry = async (
+    entry: Omit<StackPlanEntryRecord, "syncStatus" | "manilaDate" | "updatedAt"> & {
+      manilaDate?: string;
+      updatedAt?: string;
+    }
+  ) => {
+    await saveStackPlanEntryLocal(entry);
+    setStackPlans(await listStackPlanEntries(profile.id));
+    syncAfterWrite();
+  };
+
+  const handleDeleteStackPlanEntry = async (id: string) => {
+    await deleteStackPlanEntryLocal(id);
+    setStackPlans(await listStackPlanEntries(profile.id));
+    syncAfterWrite();
+  };
+
   return (
     <div className="app-workspace">
       <div className="app-workspace__inner">
@@ -615,6 +685,7 @@ export default function AppWorkspace({
             canInstallApp={canInstall}
             isIos={isIosDevice()}
             isStandalone={isRunningStandalone()}
+            stackPlans={stackPlans}
             onChangeTier={(tier: AthleteTier) => void handleUpdateProfile({ tier, currentWeek: 1, currentDay: 1 })}
             onChangeTrack={(equipmentTrack: EquipmentTrack) => void handleUpdateProfile({ equipmentTrack })}
             onToggleGameDay={async () => {
@@ -642,10 +713,30 @@ export default function AppWorkspace({
               setRunnerOpen(true);
               setActiveTab("workouts");
             }}
-            onOpenAnalyzer={() => setActiveTab("analyzer")}
+            onOpenAnalyzer={() => openLabSuite("jump")}
+            onOpenLabSuite={openLabSuite}
+            onOpenPlanner={() => setActiveTab("planner")}
+            onToggleStackEntry={(entry) =>
+              handleSaveStackPlanEntry({
+                ...entry,
+                completed: !entry.completed,
+                updatedAt: new Date().toISOString(),
+              })
+            }
             onInstallApp={() => {
               void triggerInstallPrompt();
             }}
+          />
+        )}
+
+        {activeTab === "planner" && (
+          <TrainingStackCalendar
+            profileId={profile.id}
+            entries={stackPlans}
+            weightUnit={prefs.weightUnit}
+            onSavePlanEntry={handleSaveStackPlanEntry}
+            onDeletePlanEntry={handleDeleteStackPlanEntry}
+            onOpenLabSuite={openLabSuite}
           />
         )}
 
@@ -678,12 +769,18 @@ export default function AppWorkspace({
             profileId={profile.id}
             bodyWeightKg={profile.weightKg}
             lengthUnit={prefs.lengthUnit}
+            weightUnit={prefs.weightUnit}
             measurements={measurements}
+            liftSessions={liftSessions}
+            sprintSessions={sprintSessions}
+            initialSuite={labSuite}
             onToggleLengthUnit={async () => {
               const next = await saveAppPreferences({ lengthUnit: prefs.lengthUnit === "cm" ? "in" : "cm" });
               setPrefs(next);
             }}
             onSaveJumpMeasurement={handleSaveJumpMeasurement}
+            onSaveLiftSession={handleSaveLiftSession}
+            onSaveSprintSession={handleSaveSprintSession}
           />
         )}
 
@@ -707,6 +804,9 @@ export default function AppWorkspace({
             mediaBlobs={mediaBlobs}
             weightUnit={prefs.weightUnit}
             lengthUnit={prefs.lengthUnit}
+            liftSessions={liftSessions}
+            sprintSessions={sprintSessions}
+            stackPlans={stackPlans}
             onUpdateProfile={handleUpdateProfile}
             onToggleWeightUnit={async () => {
               const next = await saveAppPreferences({ weightUnit: prefs.weightUnit === "kg" ? "lb" : "kg" });
@@ -716,20 +816,23 @@ export default function AppWorkspace({
               const next = await saveAppPreferences({ lengthUnit: prefs.lengthUnit === "cm" ? "in" : "cm" });
               setPrefs(next);
             }}
-            onOpenMeasure={() => setActiveTab("analyzer")}
+            onOpenMeasure={() => openLabSuite("jump")}
+            onOpenLabSuite={openLabSuite}
+            onOpenPlanner={() => setActiveTab("planner")}
             onRefreshData={() => loadLocalWorkspace(account)}
             onSignOut={handleSignOut}
           />
         )}
       </div>
 
-      {/* Bottom 5-Tab App Bar */}
+      {/* Bottom 6-Tab App Bar */}
       <nav className="app-bottom-nav" aria-label="Training App navigation">
         {(
           [
             { id: "today", label: "Today", icon: "zap" },
+            { id: "planner", label: "Stack Plan", icon: "calendar" },
             { id: "workouts", label: "Workouts", icon: "dumbbell" },
-            { id: "analyzer", label: "Analyzer", icon: "jump" },
+            { id: "analyzer", label: "Lab", icon: "jump" },
             { id: "recovery", label: "Recovery", icon: "moon" },
             { id: "progress", label: "Progress", icon: "chart" },
           ] as const
@@ -746,7 +849,7 @@ export default function AppWorkspace({
                 if (tab.id !== "workouts") setRunnerOpen(false);
               }}
             >
-              <Icon name={tab.icon} size={19} />
+              <Icon name={tab.icon} size={18} />
               <span>{tab.label}</span>
             </button>
           );
