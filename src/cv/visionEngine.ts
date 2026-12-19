@@ -25,6 +25,13 @@ import {
   getRoboflowConfig,
   type RoboflowPrediction,
 } from "./roboflowAdapter";
+import {
+  evaluateClipFramingSummary,
+  evaluateLiveFrameFraming,
+  type FramingAssessment,
+} from "./framingGuide";
+
+export type { FramingAssessment };
 
 export interface CvBBox {
   x: number;
@@ -788,6 +795,7 @@ export interface VideoLiftVbtResult {
   sampledFrames: number;
   width: number;
   height: number;
+  framingReport: FramingAssessment;
 }
 
 /**
@@ -815,6 +823,7 @@ export async function analyzeVideoForLiftVbt(
       sampledFrames: 0,
       width,
       height,
+      framingReport: evaluateClipFramingSummary([]),
     };
   }
 
@@ -823,9 +832,11 @@ export async function analyzeVideoForLiftVbt(
   const stepSec = Math.max(1 / targetSampleFps, durationSec / maxSamples);
 
   let hint: PlateDetectionHint | null = opts.initialPlateHint ?? null;
+  let prevFramingGray: Uint8ClampedArray | null = null;
   let detectorModel = PLATE_MODEL_ID;
   let fallbackReason: string | undefined;
   const frames: LiftOverlayFrame[] = [];
+  const framingSamples: FramingAssessment[] = [];
   const samples: { t: number; x: number; y: number; plateDiameterPx: number; confidence: number }[] = [];
 
   const totalSteps = Math.max(1, Math.floor(durationSec / stepSec));
@@ -854,6 +865,13 @@ export async function analyzeVideoForLiftVbt(
     }
 
     const det = detectBarbellPlateFrame(ctx, width, height, hint);
+    const framingRes = evaluateLiveFrameFraming(ctx, width, height, {
+      mode: "lift",
+      prevGray: prevFramingGray,
+      bboxHint: det.bbox,
+    });
+    prevFramingGray = framingRes.grayFrame;
+    framingSamples.push(framingRes.assessment);
     hint = { center: det.center, diameterPx: det.diameterPx, smoothingAlpha: 0.55 };
 
     frames.push({
@@ -890,6 +908,7 @@ export async function analyzeVideoForLiftVbt(
     sampledFrames: frames.length,
     width,
     height,
+    framingReport: evaluateClipFramingSummary(framingSamples),
   };
 }
 
@@ -927,6 +946,7 @@ export interface VideoSprintResult {
   sampledFrames: number;
   width: number;
   height: number;
+  framingReport: FramingAssessment;
 }
 
 /**
@@ -959,6 +979,7 @@ export async function analyzeVideoForSprint(
       sampledFrames: 0,
       width,
       height,
+      framingReport: evaluateClipFramingSummary([]),
     };
   }
 
@@ -967,12 +988,14 @@ export async function analyzeVideoForSprint(
   const stepSec = Math.max(1 / targetSampleFps, durationSec / maxSamples);
 
   let prevGray: Uint8ClampedArray | null = null;
+  let prevFramingGray: Uint8ClampedArray | null = null;
   let prevCentroidX: number | null = null;
   let prevTimeSec = 0;
   let detectorModel = SPRINT_MODEL_ID;
   let fallbackReason: string | undefined;
 
   const frames: SprintOverlayFrame[] = [];
+  const framingSamples: FramingAssessment[] = [];
   const totalSteps = Math.max(1, Math.floor(durationSec / stepSec));
 
   // Build virtual gate X positions mapped proportionally across [startGateX, finishGateX] for linear drills
@@ -1013,6 +1036,13 @@ export async function analyzeVideoForSprint(
     }
 
     const det = detectSprintRunnerFrame(ctx, width, height, prevGray, startGateX, finishGateX, prevCentroidX);
+    const framingRes = evaluateLiveFrameFraming(ctx, width, height, {
+      mode: "sprint",
+      prevGray: prevFramingGray,
+      bboxHint: det.bbox,
+    });
+    prevFramingGray = framingRes.grayFrame;
+    framingSamples.push(framingRes.assessment);
 
     if (prevCentroidX !== null && i > 0) {
       for (const gate of gateDefs) {
@@ -1072,6 +1102,7 @@ export async function analyzeVideoForSprint(
     sampledFrames: frames.length,
     width,
     height,
+    framingReport: evaluateClipFramingSummary(framingSamples),
   };
 }
 
@@ -1130,6 +1161,7 @@ export interface VideoJumpCvResult {
   sampledFrames: number;
   width: number;
   height: number;
+  framingReport: FramingAssessment;
 }
 
 /**
@@ -1171,6 +1203,7 @@ export async function analyzeVideoForJumpCv(
       sampledFrames: 0,
       width,
       height,
+      framingReport: evaluateClipFramingSummary([]),
     };
   }
 
@@ -1187,6 +1220,7 @@ export async function analyzeVideoForJumpCv(
   }
 
   let prevGray: Uint8ClampedArray | null = null;
+  let prevFramingGray: Uint8ClampedArray | null = null;
   let detectorModel = JUMP_MODEL_ID;
   let fallbackReason: string | undefined;
   let seededBaselineY: number | null =
@@ -1195,6 +1229,7 @@ export async function analyzeVideoForJumpCv(
       : null;
 
   const frames: JumpOverlayFrame[] = [];
+  const framingSamples: FramingAssessment[] = [];
   const totalSteps = Math.max(1, Math.floor(durationSec / stepSec));
 
   for (let i = 0; i < totalSteps; i++) {
@@ -1220,6 +1255,13 @@ export async function analyzeVideoForJumpCv(
     }
 
     const det = detectAthleteJumpFrame(ctx, width, height, prevGray, seededBaselineY);
+    const framingRes = evaluateLiveFrameFraming(ctx, width, height, {
+      mode: "jump",
+      prevGray: prevFramingGray,
+      bboxHint: det.bbox,
+    });
+    prevFramingGray = framingRes.grayFrame;
+    framingSamples.push(framingRes.assessment);
     frames.push({
       timeSec: roundTo(t, 4),
       bbox: det.bbox,
@@ -1394,5 +1436,6 @@ export async function analyzeVideoForJumpCv(
     sampledFrames: frames.length,
     width,
     height,
+    framingReport: evaluateClipFramingSummary(framingSamples),
   };
 }
