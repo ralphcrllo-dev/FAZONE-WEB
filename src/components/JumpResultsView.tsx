@@ -4,10 +4,16 @@ import {
   groupRsiByBoxHeight,
   groupVerticalDailyAverages,
 } from "../data/jumpPhysics";
+import {
+  computeEur,
+  computeSingleLegAsymmetry,
+  FAST_SSC_MAX_GCT_MS,
+} from "../data/metricPhysics";
 import { PROTOCOL_LABELS } from "../data/programSystem";
 import {
   getManilaDateKey,
   type JumpMeasurementRecord,
+  type JumpSubProtocol,
   type LengthUnit,
 } from "../db/fazoneDb";
 import { Icon } from "./Icons";
@@ -18,6 +24,14 @@ interface ChartPoint {
   value: number;
   count: number;
   unitSuffix: string;
+}
+
+function recordTagLabel(rec: JumpMeasurementRecord): string {
+  if (rec.subProtocol === "squat_jump") return "SJ";
+  if (rec.subProtocol === "single_leg_left" || rec.side === "left") return "SL-L";
+  if (rec.subProtocol === "single_leg_right" || rec.side === "right") return "SL-R";
+  if (rec.subProtocol === "repeat_rsi_10_5") return "10/5 RSI";
+  return PROTOCOL_LABELS[rec.protocol].shortLabel;
 }
 
 function AreaLineChart({
@@ -212,7 +226,7 @@ export default function JumpResultsView({
 }: {
   measurements: JumpMeasurementRecord[];
   lengthUnit: LengthUnit;
-  onStartTest: (kind: "vertical" | "rsi", boxHeightCm?: number) => void;
+  onStartTest: (kind: "vertical" | "rsi", boxHeightCm?: number, subProtocol?: JumpSubProtocol) => void;
 }) {
   const [subTab, setSubTab] = useState<"vertical" | "rsi">("vertical");
   const [expandedBoxes, setExpandedBoxes] = useState<Record<number, boolean>>({});
@@ -222,8 +236,31 @@ export default function JumpResultsView({
     .filter((m) => m.protocol !== "drop_rsi")
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
-  const rsiRecords = measurements
-    .filter((m) => m.protocol === "drop_rsi" && typeof m.rsi === "number" && m.rsi > 0)
+  const bilateralVerticalRecords = verticalRecords.filter(
+    (m) =>
+      m.side !== "left" &&
+      m.side !== "right" &&
+      m.subProtocol !== "single_leg_left" &&
+      m.subProtocol !== "single_leg_right"
+  );
+
+  const dropRsiRecords = measurements
+    .filter(
+      (m) =>
+        m.protocol === "drop_rsi" &&
+        m.subProtocol !== "repeat_rsi_10_5" &&
+        typeof m.rsi === "number" &&
+        m.rsi > 0
+    )
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  const repeatRsiRecords = measurements
+    .filter(
+      (m) =>
+        m.subProtocol === "repeat_rsi_10_5" &&
+        typeof m.rsi === "number" &&
+        m.rsi > 0
+    )
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
   const formatVertVal = (cm: number): string =>
@@ -232,16 +269,19 @@ export default function JumpResultsView({
   const formatBoxLabel = (cm: number): string =>
     lengthUnit === "in" ? `${Math.round(cm / 2.54)} in box` : `${cm} cm box`;
 
-  // Vertical summary metrics
-  const verticalBestCm = verticalRecords.length > 0 ? Math.max(...verticalRecords.map((r) => r.heightCm)) : null;
-  const verticalLatest = verticalRecords[verticalRecords.length - 1] ?? null;
-  const verticalToday = verticalRecords.filter((r) => r.manilaDate === todayIso);
+  // Vertical summary metrics (bilateral so single-leg hops don't skew vertical trend)
+  const verticalBestCm =
+    bilateralVerticalRecords.length > 0
+      ? Math.max(...bilateralVerticalRecords.map((r) => r.heightCm))
+      : null;
+  const verticalLatest = bilateralVerticalRecords[bilateralVerticalRecords.length - 1] ?? null;
+  const verticalToday = bilateralVerticalRecords.filter((r) => r.manilaDate === todayIso);
   const verticalTodayAvgCm =
     verticalToday.length > 0
       ? verticalToday.reduce((sum, r) => sum + r.heightCm, 0) / verticalToday.length
       : null;
 
-  const verticalDaily = groupVerticalDailyAverages(verticalRecords).map((d) => ({
+  const verticalDaily = groupVerticalDailyAverages(bilateralVerticalRecords).map((d) => ({
     dateIso: d.dateIso,
     label: d.label,
     value: lengthUnit === "in" ? d.avgIn : d.avgCm,
@@ -249,13 +289,45 @@ export default function JumpResultsView({
     unitSuffix: lengthUnit === "in" ? " in" : " cm",
   }));
 
-  // RSI summary metrics & like-for-like box groups
-  const rsiBest = rsiRecords.length > 0 ? Math.max(...rsiRecords.map((r) => r.rsi ?? 0)) : null;
-  const rsiLatest = rsiRecords[rsiRecords.length - 1] ?? null;
-  const rsiToday = rsiRecords.filter((r) => r.manilaDate === todayIso);
+  // EUR (CMJ / SJ Ratio)
+  const cmjRecords = bilateralVerticalRecords.filter(
+    (m) => m.protocol === "cmj" && (!m.subProtocol || m.subProtocol === "cmj")
+  );
+  const sjRecords = bilateralVerticalRecords.filter((m) => m.subProtocol === "squat_jump");
+  const bestCmjCm = cmjRecords.length > 0 ? Math.max(...cmjRecords.map((r) => r.heightCm)) : null;
+  const bestSjCm = sjRecords.length > 0 ? Math.max(...sjRecords.map((r) => r.heightCm)) : null;
+  const eurResult =
+    bestCmjCm !== null && bestSjCm !== null ? computeEur(bestCmjCm, bestSjCm) : null;
+
+  // Single-Leg L/R Asymmetry %
+  const leftRecords = verticalRecords.filter(
+    (m) => m.side === "left" || m.subProtocol === "single_leg_left"
+  );
+  const rightRecords = verticalRecords.filter(
+    (m) => m.side === "right" || m.subProtocol === "single_leg_right"
+  );
+  const bestLeftCm = leftRecords.length > 0 ? Math.max(...leftRecords.map((r) => r.heightCm)) : null;
+  const bestRightCm =
+    rightRecords.length > 0 ? Math.max(...rightRecords.map((r) => r.heightCm)) : null;
+  const asymResult =
+    bestLeftCm !== null && bestRightCm !== null
+      ? computeSingleLegAsymmetry(bestLeftCm, bestRightCm)
+      : null;
+
+  // RSI summary metrics & like-for-like box groups (FT/GCT explicit)
+  const rsiBest =
+    dropRsiRecords.length > 0 ? Math.max(...dropRsiRecords.map((r) => r.rsi ?? 0)) : null;
+  const rsiLatest = dropRsiRecords[dropRsiRecords.length - 1] ?? null;
+  const rsiToday = dropRsiRecords.filter((r) => r.manilaDate === todayIso);
   const rsiTodayAvg =
-    rsiToday.length > 0 ? rsiToday.reduce((sum, r) => sum + (r.rsi ?? 0), 0) / rsiToday.length : null;
-  const rsiBoxGroups = groupRsiByBoxHeight(rsiRecords);
+    rsiToday.length > 0
+      ? rsiToday.reduce((sum, r) => sum + (r.rsi ?? 0), 0) / rsiToday.length
+      : null;
+  const rsiBoxGroups = groupRsiByBoxHeight(dropRsiRecords);
+
+  const repeatBest =
+    repeatRsiRecords.length > 0 ? Math.max(...repeatRsiRecords.map((r) => r.rsi ?? 0)) : null;
+  const repeatLatest = repeatRsiRecords[repeatRsiRecords.length - 1] ?? null;
 
   return (
     <div className="ja-results">
@@ -276,7 +348,7 @@ export default function JumpResultsView({
           className={`ja-segmented__btn ${subTab === "rsi" ? "is-active" : ""}`}
           onClick={() => setSubTab("rsi")}
         >
-          RSI
+          RSI (FT/GCT)
         </button>
       </div>
 
@@ -288,12 +360,16 @@ export default function JumpResultsView({
               <strong style={{ color: "#f97316" }}>
                 {verticalBestCm !== null ? formatVertVal(verticalBestCm) : "—"}
               </strong>
-              <small>{verticalRecords.length > 0 ? `${verticalRecords.length} total` : "no attempts"}</small>
+              <small>
+                {bilateralVerticalRecords.length > 0
+                  ? `${bilateralVerticalRecords.length} bilateral`
+                  : "no attempts"}
+              </small>
             </div>
             <div className="ja-stat-card">
               <span>LATEST</span>
               <strong>{verticalLatest ? formatVertVal(verticalLatest.heightCm) : "—"}</strong>
-              <small>{verticalLatest ? PROTOCOL_LABELS[verticalLatest.protocol].shortLabel : "no attempts"}</small>
+              <small>{verticalLatest ? recordTagLabel(verticalLatest) : "no attempts"}</small>
             </div>
             <div className="ja-stat-card">
               <span>TODAY</span>
@@ -302,9 +378,146 @@ export default function JumpResultsView({
             </div>
           </div>
 
+          {/* EUR (CMJ / SJ) + Single-Leg L/R Asymmetry Cards */}
+          <div className="mlab-insight-grid">
+            <div className="dcard mlab-insight-card">
+              <div className="mlab-insight-card__head">
+                <strong>EUR (CMJ / SJ)</strong>
+                <span
+                  className={`mlab-flag ${
+                    !eurResult
+                      ? "is-neutral"
+                      : eurResult.band === "well_trained_ssc"
+                        ? "is-good"
+                        : "is-warn"
+                  }`}
+                >
+                  {eurResult ? eurResult.label : "Needs CMJ + SJ"}
+                </span>
+              </div>
+
+              {eurResult && eurResult.ratio !== null && bestCmjCm !== null && bestSjCm !== null ? (
+                <>
+                  <div className="mlab-insight-card__value">
+                    <strong>{eurResult.ratio.toFixed(2)}</strong>
+                    <span>
+                      {eurResult.pctDiff !== null && eurResult.pctDiff >= 0 ? "+" : ""}
+                      {eurResult.pctDiff?.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="mlab-insight-card__meta">
+                    <span>Best CMJ: <strong>{formatVertVal(bestCmjCm)}</strong></span>
+                    <span>Best SJ: <strong>{formatVertVal(bestSjCm)}</strong></span>
+                  </div>
+                  {eurResult.warning && (
+                    <small className="muted" style={{ fontSize: "0.74rem", lineHeight: 1.4 }}>
+                      {eurResult.warning}
+                    </small>
+                  )}
+                </>
+              ) : (
+                <div style={{ display: "grid", gap: "0.5rem" }}>
+                  <p className="muted" style={{ fontSize: "0.8rem", margin: 0 }}>
+                    Log both a CMJ ({bestCmjCm !== null ? formatVertVal(bestCmjCm) : "missing"}) and a Squat Jump ({bestSjCm !== null ? formatVertVal(bestSjCm) : "missing"}) to compute your Eccentric Utilization Ratio.
+                  </p>
+                  <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                    {bestCmjCm === null && (
+                      <button
+                        type="button"
+                        className="mini-pill"
+                        onClick={() => onStartTest("vertical", undefined, "cmj")}
+                      >
+                        Test CMJ
+                      </button>
+                    )}
+                    {bestSjCm === null && (
+                      <button
+                        type="button"
+                        className="mini-pill"
+                        onClick={() => onStartTest("vertical", undefined, "squat_jump")}
+                      >
+                        Test SJ
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="dcard mlab-insight-card">
+              <div className="mlab-insight-card__head">
+                <strong>SINGLE-LEG ASYMMETRY</strong>
+                <span
+                  className={`mlab-flag ${
+                    !asymResult
+                      ? "is-neutral"
+                      : asymResult.severity === "high"
+                        ? "is-high"
+                        : asymResult.severity === "monitor"
+                          ? "is-warn"
+                          : "is-good"
+                  }`}
+                >
+                  {asymResult ? asymResult.label : "Needs L + R"}
+                </span>
+              </div>
+
+              {asymResult && asymResult.asymmetryPct !== null && bestLeftCm !== null && bestRightCm !== null ? (
+                <>
+                  <div className="mlab-insight-card__value">
+                    <strong>{asymResult.asymmetryPct.toFixed(1)}%</strong>
+                    <span>
+                      {asymResult.dominantSide === "left"
+                        ? "Left Dom"
+                        : asymResult.dominantSide === "right"
+                          ? "Right Dom"
+                          : "Even"}
+                    </span>
+                  </div>
+                  <div className="mlab-insight-card__meta">
+                    <span>Left: <strong>{formatVertVal(bestLeftCm)}</strong></span>
+                    <span>Right: <strong>{formatVertVal(bestRightCm)}</strong></span>
+                    {asymResult.diffCm !== null && (
+                      <span>Δ {formatVertVal(asymResult.diffCm)}</span>
+                    )}
+                  </div>
+                  <small className="muted" style={{ fontSize: "0.74rem", lineHeight: 1.4 }}>
+                    Flags: &gt;=10% monitor · &gt;=15% return-to-sport review.
+                  </small>
+                </>
+              ) : (
+                <div style={{ display: "grid", gap: "0.5rem" }}>
+                  <p className="muted" style={{ fontSize: "0.8rem", margin: 0 }}>
+                    Log Left ({bestLeftCm !== null ? formatVertVal(bestLeftCm) : "missing"}) and Right ({bestRightCm !== null ? formatVertVal(bestRightCm) : "missing"}) single-leg jumps to track limb symmetry.
+                  </p>
+                  <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                    {bestLeftCm === null && (
+                      <button
+                        type="button"
+                        className="mini-pill"
+                        onClick={() => onStartTest("vertical", undefined, "single_leg_left")}
+                      >
+                        Test Left
+                      </button>
+                    )}
+                    {bestRightCm === null && (
+                      <button
+                        type="button"
+                        className="mini-pill"
+                        onClick={() => onStartTest("vertical", undefined, "single_leg_right")}
+                      >
+                        Test Right
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
           <div className="dcard ja-chart-card">
             <div className="ja-chart-head">
-              <strong>DAILY AVERAGE</strong>
+              <strong>BILATERAL DAILY AVERAGE</strong>
               <span className="muted" style={{ fontSize: "0.78rem" }}>
                 {lengthUnit === "in" ? "inches" : "centimetres"}
               </span>
@@ -314,14 +527,14 @@ export default function JumpResultsView({
               accentColor="#f97316"
               fillId="jaVertAreaGrad"
               decimals={1}
-              emptyLabel="No saved vertical attempts yet. Run a Vertical Test to chart your daily progress."
+              emptyLabel="No saved bilateral vertical attempts yet. Run a Vertical Test to chart your daily progress."
             />
           </div>
 
           {verticalRecords.length === 0 ? (
             <div className="dcard" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
               <span className="muted" style={{ fontSize: "0.86rem" }}>
-                Measure your takeoff and landing frames to track vertical height over time.
+                Run CMJ, Squat Jump, or Single-Leg tests to track vertical height, EUR, and asymmetry over time.
               </span>
               <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => onStartTest("vertical")}>
                 Test Vertical Now →
@@ -333,13 +546,14 @@ export default function JumpResultsView({
               <div className="ja-attempt-list">
                 {[...verticalRecords]
                   .reverse()
-                  .slice(0, 12)
+                  .slice(0, 14)
                   .map((rec) => (
                     <div key={rec.id} className="ja-attempt-row">
                       <div>
                         <strong>{formatVertVal(rec.heightCm)}</strong>
                         <span>
-                          {PROTOCOL_LABELS[rec.protocol].shortLabel} · {Math.round(rec.flightTimeSec * 1000)} ms flight · {rec.fps} fps
+                          {recordTagLabel(rec)} · {Math.round(rec.flightTimeSec * 1000)} ms flight · {rec.fps} fps
+                          {rec.detectorModel ? ` · ${rec.detectorModel}` : ""}
                         </span>
                       </div>
                       <small className="muted">{rec.manilaDate}</small>
@@ -353,11 +567,11 @@ export default function JumpResultsView({
         <>
           <div className="ja-stat-trio">
             <div className="ja-stat-card">
-              <span>BEST</span>
+              <span>BEST (FT/GCT)</span>
               <strong style={{ color: "var(--fa-green)" }}>
                 {rsiBest !== null ? rsiBest.toFixed(2) : "—"}
               </strong>
-              <small>{rsiRecords.length > 0 ? `${rsiRecords.length} total` : "no attempts"}</small>
+              <small>{dropRsiRecords.length > 0 ? `${dropRsiRecords.length} depth jumps` : "no attempts"}</small>
             </div>
             <div className="ja-stat-card">
               <span>LATEST</span>
@@ -371,16 +585,18 @@ export default function JumpResultsView({
             </div>
           </div>
 
-          <p className="muted" style={{ margin: "0.1rem 0", fontSize: "0.82rem" }}>
-            RSI only compares like for like, so every box height charts on its own.
-          </p>
+          <div className="mlab-warning-banner">
+            <span>
+              Formula: <strong>FT/GCT</strong> (Flight Time ÷ Ground Contact Time, dimensionless). Adult Drop Jump normative bands (&lt;1.50 / 1.50–2.00 / 2.00–2.50 / &gt;2.50 m/s) belong to <strong>JH/GCT</strong> and are intentionally not mixed here. Every box height charts separately.
+            </span>
+          </div>
 
           {rsiBoxGroups.length === 0 ? (
             <div className="dcard" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
               <span className="muted" style={{ fontSize: "0.86rem" }}>
-                No saved depth jump (RSI) attempts yet. Pick your box height and run Test RSI.
+                No saved depth jump (RSI) attempts yet. Pick your box height and run Depth Jump RSI.
               </span>
-              <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => onStartTest("rsi", 30)}>
+              <button type="button" className="fa-btn fa-btn--primary fa-btn--small" onClick={() => onStartTest("rsi", 30, "drop_rsi")}>
                 Test RSI Now →
               </button>
             </div>
@@ -393,7 +609,7 @@ export default function JumpResultsView({
                   label: d.label,
                   value: d.avgRsi,
                   count: d.count,
-                  unitSuffix: " RSI",
+                  unitSuffix: " FT/GCT",
                 }));
                 return (
                   <div key={group.boxHeightCm} className="dcard ja-box-card">
@@ -409,9 +625,10 @@ export default function JumpResultsView({
                       }
                     >
                       <div style={{ display: "grid", gap: "0.25rem", textAlign: "left" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
                           <span className="ja-box-dot" />
                           <strong style={{ fontSize: "0.98rem" }}>{formatBoxLabel(group.boxHeightCm)}</strong>
+                          <span className="mlab-formula-pill is-neutral">FT/GCT</span>
                         </div>
                         <span className="muted" style={{ fontSize: "0.78rem" }}>
                           {group.totalAttempts} {group.totalAttempts === 1 ? "attempt" : "attempts"}
@@ -443,26 +660,70 @@ export default function JumpResultsView({
                         />
 
                         <div className="ja-attempt-list">
-                          {group.attempts.slice(0, 8).map((rec) => (
-                            <div key={rec.id} className="ja-attempt-row">
-                              <div>
-                                <strong style={{ color: "var(--fa-green)" }}>
-                                  RSI {rec.rsi?.toFixed(2) ?? "—"}
-                                </strong>
-                                <span>
-                                  GCT {rec.gctSec ? `${Math.round(rec.gctSec * 1000)} ms` : "—"} · Flight{" "}
-                                  {Math.round(rec.flightTimeSec * 1000)} ms · {formatVertVal(rec.heightCm)}
-                                </span>
+                          {group.attempts.slice(0, 8).map((rec) => {
+                            const gctMs = rec.gctSec ? Math.round(rec.gctSec * 1000) : null;
+                            const isFast = rec.fastSscValid ?? (gctMs !== null ? gctMs <= FAST_SSC_MAX_GCT_MS : undefined);
+                            return (
+                              <div key={rec.id} className="ja-attempt-row">
+                                <div>
+                                  <strong style={{ color: "var(--fa-green)" }}>
+                                    RSI {rec.rsi?.toFixed(2) ?? "—"} <small style={{ opacity: 0.72, fontSize: "0.72rem" }}>FT/GCT</small>
+                                  </strong>
+                                  <span>
+                                    GCT {gctMs !== null ? `${gctMs} ms` : "—"}
+                                    {isFast === true ? " (Fast SSC)" : isFast === false ? " (>250 ms)" : ""} · Flight{" "}
+                                    {Math.round(rec.flightTimeSec * 1000)} ms · {formatVertVal(rec.heightCm)}
+                                  </span>
+                                </div>
+                                <small className="muted">{rec.manilaDate}</small>
                               </div>
-                              <small className="muted">{rec.manilaDate}</small>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     )}
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Repeat 10/5 RSI Section */}
+          {repeatRsiRecords.length > 0 && (
+            <div className="dcard" style={{ display: "grid", gap: "0.65rem" }}>
+              <div className="ja-chart-head">
+                <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                  <strong>REPEAT 10/5 RSI</strong>
+                  <span className="mlab-formula-pill is-neutral">FT/GCT · Top 5 Avg</span>
+                </div>
+                <span className="muted" style={{ fontSize: "0.75rem" }}>
+                  Best {repeatBest?.toFixed(2) ?? "—"} · Latest {repeatLatest?.rsi?.toFixed(2) ?? "—"}
+                </span>
+              </div>
+              <div className="ja-attempt-list">
+                {[...repeatRsiRecords]
+                  .reverse()
+                  .slice(0, 8)
+                  .map((rec) => {
+                    const gctMs = rec.gctSec ? Math.round(rec.gctSec * 1000) : null;
+                    const isFast = rec.fastSscValid ?? (gctMs !== null ? gctMs <= FAST_SSC_MAX_GCT_MS : undefined);
+                    return (
+                      <div key={rec.id} className="ja-attempt-row">
+                        <div>
+                          <strong style={{ color: "#38bdf8" }}>
+                            RSI {rec.rsi?.toFixed(2) ?? "—"} (FT/GCT)
+                          </strong>
+                          <span>
+                            GCT {gctMs !== null ? `${gctMs} ms` : "—"}
+                            {isFast === true ? " · Fast SSC" : isFast === false ? " · Slow SSC (>250 ms)" : ""} ·{" "}
+                            {formatVertVal(rec.heightCm)} · {rec.fps} fps
+                          </span>
+                        </div>
+                        <small className="muted">{rec.manilaDate}</small>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
           )}
         </>
